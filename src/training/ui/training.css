@@ -24,7 +24,9 @@
 .sb-foot { display: flex; flex-direction: column; align-items: center; gap: 4px; color: #fff; padding-top: 10px; letter-spacing: .2em; font-size: 12px; }
 
 /* ---- top bar */
-.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 20px 12px; gap: 12px; }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0; gap: 0; }
+.main > .tb { padding: 10px 18px; }
+.main > .foot { padding: 6px 18px; }
 .tb { display: flex; align-items: center; gap: 12px; }
 .tb-right { margin-left: auto; }
 .tb-menu-btn { flex: none; }
@@ -48,7 +50,22 @@
 .tb-user span { display: block; font-size: 11.5px; color: var(--mute); }
 
 /* ---- card */
-.card { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #fff; border-radius: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05); overflow: hidden; }
+/* full-bleed 3D view (trainer request: not a floating card) */
+.card { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #fff; border-radius: 0; box-shadow: none; overflow: hidden; border-top: 1px solid var(--line); }
+.app.is-full .card { border-top: 0; }
+/* view angle control */
+.angle { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 6px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 12.5px; color: #3f444a; }
+.angle-lbl { font-weight: 600; letter-spacing: .06em; }
+.angle input { width: 64px; height: 26px; border: 1px solid var(--line); border-radius: 7px; padding: 0 6px; font: inherit; color: var(--ink); text-align: right; outline: 0; }
+.angle input:focus { border-color: #9ca3af; }
+.angle-deg { margin-left: -3px; }
+.angle-lock { height: 26px; padding: 0 8px; border: 1px solid #b7e4c7; border-radius: 7px; background: #ecfdf3; color: var(--green-d); font-weight: 600; font-size: 12px; }
+.angle-now { color: var(--mute); min-width: 62px; }
+.views { display: flex; height: 38px; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.views button { border: 0; border-radius: 7px; background: transparent; padding: 0 11px; font-weight: 600; font-size: 12px; letter-spacing: .06em; color: #3f444a; }
+.views button:hover { background: #f3f4f6; }
+.views button.is-active { background: #111; color: #fff; }
+.angle-now b { color: var(--ink); font-weight: 600; }
 .card-head { display: flex; align-items: center; justify-content: space-between; padding: 0 18px; border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 28px; }
 .tabs button { border: 0; background: none; padding: 16px 2px 13px; font-weight: 600; letter-spacing: .06em; font-size: 13px; color: #8b9097; border-bottom: 3px solid transparent; }

@@ -64,7 +64,16 @@ export interface TrainingState {
   inspectedComponentId: string | null
   /** Incremented to request an overview camera reset. */
   viewRequest: number
+  /** Trainer-entered view angle (degrees, horizontal orbit around the target; 0 = viewed from +Z,
+   *  90 = from +X). deg null = free 360° mouse orbit. seq increments on every request. */
+  viewAzimuth: { deg: number | null; seq: number }
+  /** Standard views (whole plant fitted): TOP = straight down, FRONT = from +Z (0°), SIDE = from +X (90°).
+   *  kind null once the trainer changes the angle / unlocks. seq increments on every request. */
+  viewPreset: { kind: ViewPreset | null; seq: number }
 }
+
+export type ViewPreset = 'TOP' | 'FRONT' | 'SIDE'
+export const VIEW_PRESET_AZIMUTH: Record<ViewPreset, number> = { TOP: 0, FRONT: 0, SIDE: 90 }
 
 export const initialFlow: FlowState = { supply: 'STOPPED', rateM3h: 0, receivedM3: 0, spillM3: 0, flowingEdges: [], wettedEdges: [], sinks: [], lineupEdges: [], lineupSinks: [], pressureKgfCm2: 0, alarms: [] }
 
@@ -97,6 +106,8 @@ export const trainingStore = createStore<TrainingState>(() => ({
   showDiagram: false,
   inspectedComponentId: null,
   viewRequest: 0,
+  viewAzimuth: { deg: null, seq: 0 },
+  viewPreset: { kind: null, seq: 0 },
 }))
 
 let t0 = typeof performance !== 'undefined' ? performance.now() : 0

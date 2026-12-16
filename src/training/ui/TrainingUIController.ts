@@ -10,7 +10,7 @@ import { DIAGRAM_FILES, glbUrl, voiceUrl } from '../config/assetUrls'
 import { loadDiagram } from '../engineering/diagram'
 import { TrainingSequenceManager } from '../procedure/TrainingSequenceManager'
 import { VoiceAutomationManager } from '../voice/VoiceAutomationManager'
-import { log, trainingStore, type TrainingState } from '../state/trainingStore'
+import { log, trainingStore, VIEW_PRESET_AZIMUTH, type TrainingState, type ViewPreset } from '../state/trainingStore'
 import type { Fuel } from '../config/plantConfig'
 import type { DiagramModel } from '../engineering/diagram'
 
@@ -64,6 +64,15 @@ export const commands = {
   setTroubleshoot: (on: boolean) => manager?.setTroubleshoot(on),
   setTimeScale: (k: number) => manager?.setTimeScale(k),
   setCameraFollow: (on: boolean) => trainingStore.setState({ cameraFollow: on }),
+  /** Turn the view to `deg` (horizontal angle) and hold it there; null releases the lock (free 360° orbit). */
+  setViewAngle: (deg: number | null) => trainingStore.setState((s) => ({ viewAzimuth: { deg, seq: s.viewAzimuth.seq + 1 }, viewPreset: { kind: null, seq: s.viewPreset.seq } })),
+  /** Standard view (TOP / FRONT / SIDE): fits the whole plant and holds the matching angle. The angle lock
+   *  is shown without re-triggering the angle turn (viewAzimuth.seq unchanged). */
+  setViewPreset: (kind: ViewPreset) => trainingStore.setState((s) => ({
+    cameraFollow: false,
+    viewPreset: { kind, seq: s.viewPreset.seq + 1 },
+    viewAzimuth: { deg: VIEW_PRESET_AZIMUTH[kind], seq: s.viewAzimuth.seq },
+  })),
   toggleDiagram: () => trainingStore.setState((s) => ({ showDiagram: !s.showDiagram })),
   manualValve: (id: string, target: 'OPEN' | 'CLOSED') => manager?.manualOperate(id, target),
 }

@@ -38,6 +38,8 @@ const I = {
   down: <path d="m6 9 6 6 6-6" />,
   target: <path d="M12 2v4M12 18v4M2 12h4M18 12h4M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />,
   expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+  fullscreen: <path d="M3 3h6M3 3v6M21 3h-6M21 3v6M3 21h6M3 21v-6M21 21h-6M21 21v-6M8 8l-5-5M16 8l5-5M8 16l-5 5M16 16l5 5" />,
+  shrink: <path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" />,
   layers: <path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5" />,
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
   hide: <path d="m11 17-5-5 5-5M18 17l-5-5 5-5" />,
@@ -400,6 +402,44 @@ function Parameters() {
   )
 }
 
+// ------------------------------------------------------------------------------ view angle
+/** Horizontal view angle: type a number (degrees) → the camera turns there and stays (locked).
+ *  0° = viewed from +Z, 90° = from +X, 180° = from −Z, 270° = from −X. Unlock → free 360° orbit. */
+function ViewAngle() {
+  const locked = useTraining((s) => s.viewAzimuth.deg)
+  const preset = useTraining((s) => s.viewPreset.kind)
+  const [text, setText] = useState('')
+  // a standard view (or any outside change) shows its angle in the box
+  useEffect(() => {
+    if (locked === null) return
+    setText((t) => { const v = Number(t); return t.trim() !== '' && Number.isFinite(v) && Math.round((((v % 360) + 360) % 360)) === Math.round(locked) ? t : String(Math.round(locked)) })
+  }, [locked])
+  // live: every change of the number (typing, ▲▼ arrows, arrow keys) turns the view at once
+  const change = (t: string) => {
+    setText(t)
+    const v = Number(t.trim())
+    if (t.trim() === '' || t.trim() === '-' || !Number.isFinite(v)) return
+    commands.setViewAngle(((v % 360) + 360) % 360)
+  }
+  return (
+    <>
+    <div className="views" role="group" aria-label="Standard views">
+      {([['TOP', 'Top view — whole plant from straight above'], ['FRONT', 'Front view — whole plant from +Z (0°)'], ['SIDE', 'Side view — whole plant from +X (90°)']] as const).map(([k, tip]) =>
+        <button key={k} className={preset === k ? 'is-active' : ''} title={tip} onClick={() => commands.setViewPreset(k)}>{k}</button>)}
+    </div>
+    <div className={`angle ${locked !== null ? 'is-locked' : ''}`} title="Horizontal view angle. 0° = from +Z, 90° = from +X, 180° = from −Z, 270° = from −X. Zoom and pan stay free.">
+      <span className="angle-lbl">ANGLE</span>
+      <input type="number" inputMode="decimal" step={1} placeholder="0–360" value={text}
+        onChange={(e) => change(e.target.value)} aria-label="View angle in degrees" />
+      <span className="angle-deg">°</span>
+      {locked !== null
+        ? <button className="angle-lock" title="Unlock: free 360° rotation with the mouse" onClick={() => { setText(''); commands.setViewAngle(null) }}>🔒 {Math.round(locked)}° ✕</button>
+        : <span className="angle-now" title="Current view angle">now <b id="cam-angle-now">—</b>°</span>}
+    </div>
+    </>
+  )
+}
+
 // ------------------------------------------------------------------------------ app
 type Tab = 'SIMULATION' | 'PARAMETERS' | 'DISMANTLE'
 
@@ -423,18 +463,27 @@ export default function TrainingApp() {
     return () => { off() }
   }, [])
   const comp = active ? manager?.comps.get(active) : null
+  // browser full screen for the 3D view (Esc leaves)
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    const on = () => setFull(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', on)
+    return () => document.removeEventListener('fullscreenchange', on)
+  }, [])
+  const toggleFull = () => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen?.() }
   const trouble = !manager || !(status === 'READY' || status === 'STOPPED' || status === 'COMPLETE' || status === 'FAULT')
   return (
-    <div className={`app ${navHidden ? 'nav-hidden' : ''}`}>
-      {!navHidden && <Sidebar onHide={toggleNav} />}
+    <div className={`app ${navHidden || full ? 'nav-hidden' : ''} ${full ? 'is-full' : ''}`}>
+      {!navHidden && !full && <Sidebar onHide={toggleNav} />}
       <div className="main">
-        <TopBar manager={manager} navHidden={navHidden} onToggleNav={toggleNav} />
+        {!full && <TopBar manager={manager} navHidden={navHidden} onToggleNav={toggleNav} />}
         <div className="card">
           <div className="card-head">
             <div className="tabs">
               {(['SIMULATION', 'PARAMETERS', 'DISMANTLE'] as Tab[]).map((t) => <button key={t} className={tab === t ? 'is-active' : ''} onClick={() => setTab(t)}>{t}</button>)}
             </div>
             <div className="card-tools">
+              {tab === 'SIMULATION' && <ViewAngle />}
               <label className={`toggle ${trouble ? 'is-disabled' : ''}`} title="Start with an isolation valve left partly open — the engineer must find and close it">
                 <span>TROUBLESHOOTE</span>
                 <input type="checkbox" checked={troubleshoot} disabled={trouble} onChange={(e) => commands.setTroubleshoot(e.target.checked)} />
@@ -443,6 +492,7 @@ export default function TrainingApp() {
               <button className={`ib ib-dark ${follow ? 'is-on' : ''}`} title="Follow engineer / focus current component" onClick={() => commands.setCameraFollow(!follow)}><Icon d={I.target} /></button>
               <button className="ib" title="Overview" onClick={() => trainingStore.setState((s) => ({ viewRequest: s.viewRequest + 1 }))}><Icon d={I.expand} /></button>
               <button className={`ib ${showDiagram ? 'is-on' : ''}`} title="Show source drawing (Diagram_json trace image) on deck" onClick={commands.toggleDiagram}><Icon d={I.layers} /></button>
+              <button className={`ib ${full ? 'is-on' : ''}`} title={full ? 'Exit full screen (Esc)' : 'Full screen 3D view'} onClick={toggleFull}><Icon d={full ? I.shrink : I.fullscreen} /></button>
             </div>
           </div>
           <div className="card-body">
@@ -479,10 +529,10 @@ export default function TrainingApp() {
             {tab === 'DISMANTLE' && <div className="placeholder-tab">Dismantling is not part of the bunkering procedure training module. No dismantling sequence is supplied in the documentation.</div>}
           </div>
         </div>
-        <footer className="foot">
+        {!full && <footer className="foot">
           <div className="crumb"><Icon d={I.home} size={16} /><Icon d={I.chev} size={14} /> Bunkering <Icon d={I.chev} size={14} /> Fuel Oil Bunkering System {comp && <><Icon d={I.chev} size={14} /> <b>{comp.manifest?.displayName ?? CLASS_LABEL[comp.cls]} {comp.id.replace('symbol-', '')}</b></>}</div>
           <button className="btn-outline" onClick={() => setTab('PARAMETERS')}>Overall parameters</button>
-        </footer>
+        </footer>}
       </div>
     </div>
   )

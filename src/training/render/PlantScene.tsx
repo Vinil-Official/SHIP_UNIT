@@ -13,7 +13,7 @@ import { TankLiquid } from './TankLook'
 import { SteamPlume } from './Particles'
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, EdgesGeometry, Group, InstancedMesh, LatheGeometry, Matrix4, Mesh,
-  MeshPhysicalMaterial, MeshStandardMaterial, Object3D, PMREMGenerator, Quaternion, ShaderMaterial, SRGBColorSpace, TextureLoader, Vector2, Vector3,
+  MeshPhysicalMaterial, MeshStandardMaterial, Object3D, PMREMGenerator, Quaternion, ShaderMaterial, Spherical, SRGBColorSpace, TextureLoader, Vector2, Vector3,
   type PerspectiveCamera,
 } from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
@@ -23,7 +23,7 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import type { TrainingSequenceManager } from '../procedure/TrainingSequenceManager'
 import type { Fitting, PlacedComponent, PipeRun } from '../engineering/layout'
 import { placementManifest } from '../engineering/layout'
-import { trainingStore, log } from '../state/trainingStore'
+import { trainingStore, log, VIEW_PRESET_AZIMUTH } from '../state/trainingStore'
 import { useTraining, getDiagram } from '../ui/TrainingUIController'
 import { MechanismBinding } from './MechanismBinding'
 import { HumanAnimationController } from '../engineer/HumanAnimationController'
@@ -787,6 +787,8 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
   const controls = useRef<OrbitControlsImpl>(null)
   const { camera } = useThree()
   const viewRequest = useTraining((s) => s.viewRequest)
+  const viewAzimuth = useTraining((s) => s.viewAzimuth)
+  const viewPreset = useTraining((s) => s.viewPreset)
   // debug handle (browser verification): camera + orbit controls
   useEffect(() => { const w = window as unknown as { __training?: Record<string, unknown> }; if (w.__training) { w.__training.camera = camera; w.__training.controls = controls.current } })
   const b = manager.layout.bounds
@@ -796,12 +798,95 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
     return { target: c, pos: c.clone().add(new Vector3(span * 0.15, span * 0.62, span * 0.72)) }
   }, [b])
   const first = useRef(true)
+  // ---- trainer-entered view angle ----------------------------------------------------------
+  // Horizontal orbit angle θ = atan2(x, z) of (camera − target), as OrbitControls measures it.
+  // A request turns the view there smoothly (shortest way round), then locks OrbitControls'
+  // azimuth range to that single value: the view stays at the angle, zoom / pan / tilt stay free.
+  const lockRad = useRef<number | null>(null)
+  const turn = useRef<{ from: number; delta: number; t: number; dur: number } | null>(null)
+  const nowDeg = useRef<number>(NaN)
+  const wrapPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
+  const setLock = (rad: number | null) => {
+    const c = controls.current
+    lockRad.current = rad
+    if (!c) return
+    c.minAzimuthAngle = rad ?? -Infinity
+    c.maxAzimuthAngle = rad ?? Infinity
+  }
+  /** Place the camera at azimuth θ around the current target, keeping distance and height angle. */
+  const placeAt = (theta: number) => {
+    const c = controls.current
+    if (!c) return
+    const off = camera.position.clone().sub(c.target)
+    const sph = new Spherical().setFromVector3(off)
+    sph.theta = theta
+    camera.position.copy(c.target).add(new Vector3().setFromSpherical(sph))
+  }
+  useEffect(() => {
+    const c = controls.current
+    if (!c || viewAzimuth.seq === 0) return
+    if (viewAzimuth.deg === null) {
+      setLock(null); turn.current = null
+      log('info', 'View angle unlocked: free 360° rotation.')
+      return
+    }
+    fly.current = null
+    const target = wrapPi((viewAzimuth.deg * Math.PI) / 180)
+    // continue from where an unfinished turn currently is (spinner held down / fast typing)
+    const from = lockRad.current ?? c.getAzimuthalAngle()
+    setLock(null) // free while turning
+    const delta = wrapPi(target - from)
+    // small steps (▲▼ one degree at a time) turn quickly, a half turn takes 0.8 s
+    turn.current = { from, delta, t: 0, dur: Math.min(0.8, Math.max(0.12, (Math.abs(delta) / Math.PI) * 0.8)) }
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewAzimuth.seq])
+  // ---- standard views (TOP / FRONT / SIDE) --------------------------------------------------
+  // Fit the whole plant (layout bounds, equipment height ~4 m) into the camera frustum, fly there
+  // (0.9 s eased), then hold the matching angle with the same azimuth lock as the angle input.
+  const fly = useRef<{ p0: Vector3; t0: Vector3; p1: Vector3; t1: Vector3; t: number; az: number } | null>(null)
+  useEffect(() => {
+    const c = controls.current
+    const kind = viewPreset.kind
+    if (!c || viewPreset.seq === 0 || !kind) return
+    const cam = camera as PerspectiveCamera
+    const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2, H = 4
+    // the 8 corners of the plant box (deck to ~4 m equipment height)
+    const corners: Vector3[] = []
+    for (const x of [b.minX, b.maxX]) for (const y of [0, H]) for (const z of [b.minZ, b.maxZ]) corners.push(new Vector3(x, y, z))
+    /** Smallest distance along dir (from t) at which every corner projects inside 90 % of the view. */
+    const fitDistance = (t: Vector3, dir: Vector3) => {
+      const probe = cam.clone()
+      const inside = (d: number) => {
+        probe.position.copy(t).addScaledVector(dir, d)
+        if (Math.abs(dir.y) > 0.999) probe.up.set(0, 0, -1); else probe.up.set(0, 1, 0)
+        probe.lookAt(t); probe.updateMatrixWorld(); probe.updateProjectionMatrix()
+        return corners.every((p) => { const q = p.clone().project(probe); return q.z < 1 && Math.abs(q.x) <= 0.9 && Math.abs(q.y) <= 0.9 })
+      }
+      let lo = 1, hi = 600
+      for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (inside(m)) hi = m; else lo = m }
+      return hi
+    }
+    const elev = (15 * Math.PI) / 180
+    const t1 = kind === 'TOP' ? new Vector3(cx, 0, cz) : new Vector3(cx, H / 3, cz)
+    const dir = kind === 'TOP' ? new Vector3(0, 1, 0.001).normalize()
+      : kind === 'FRONT' ? new Vector3(0, Math.sin(elev), Math.cos(elev))
+      : new Vector3(Math.cos(elev), Math.sin(elev), 0)
+    const p1 = t1.clone().addScaledVector(dir, fitDistance(t1, dir))
+    turn.current = null
+    setLock(null)
+    fly.current = { p0: camera.position.clone(), t0: c.target.clone(), p1, t1, t: 0, az: wrapPi((VIEW_PRESET_AZIMUTH[kind] * Math.PI) / 180) }
+    log('info', `View: ${kind.toLowerCase()} view of the whole plant (held at ${VIEW_PRESET_AZIMUTH[kind]}°${kind === 'TOP' ? ', looking straight down' : ''}).`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewPreset.seq])
   useEffect(() => {
     camera.position.copy(overview.pos)
     controls.current?.target.copy(overview.target)
+    if (lockRad.current !== null) placeAt(lockRad.current)
     controls.current?.update()
     if (!first.current) trainingStore.setState({ cameraFollow: false })
     first.current = false
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewRequest, overview, camera])
   // ---- follow camera -------------------------------------------------------------------------
   // Walking: chase view behind the engineer (slightly to his right, raised), turning smoothly with
@@ -840,6 +925,30 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
     const s = get()
     const c = controls.current
     if (!c) return
+    // live angle readout (toolbar)
+    const deg = Math.round(((c.getAzimuthalAngle() * 180) / Math.PI + 360) % 360)
+    if (deg !== nowDeg.current) { nowDeg.current = deg; const el = document.getElementById('cam-angle-now'); if (el) el.textContent = String(deg % 360) }
+    // flying to a standard view, then lock its angle
+    if (fly.current) {
+      const f = fly.current
+      f.t = Math.min(1, f.t + dt / 0.9)
+      const e = f.t < 0.5 ? 2 * f.t * f.t : 1 - Math.pow(-2 * f.t + 2, 2) / 2
+      camera.position.lerpVectors(f.p0, f.p1, e)
+      c.target.lerpVectors(f.t0, f.t1, e)
+      if (f.t >= 1) { fly.current = null; setLock(f.az) }
+      c.update()
+      return
+    }
+    // turning to an entered angle (0.8 s, eased), then lock there
+    if (turn.current) {
+      const tr = turn.current
+      tr.t = Math.min(1, tr.t + dt / tr.dur)
+      const e = tr.t < 0.5 ? 2 * tr.t * tr.t : 1 - Math.pow(-2 * tr.t + 2, 2) / 2
+      const theta = wrapPi(tr.from + tr.delta * e)
+      if (!s.cameraFollow || s.status === 'READY' || s.status === 'LOADING') placeAt(theta)
+      if (tr.t >= 1) { turn.current = null; setLock(wrapPi(tr.from + tr.delta)) } else lockRad.current = theta
+      if (!s.cameraFollow || s.status === 'READY' || s.status === 'LOADING') { c.update(); return }
+    }
     // a procedure start switches the follow camera on
     const running = s.status === 'RUNNING' || s.status === 'WAITING'
     if (running && prevStatus.current !== 'RUNNING' && prevStatus.current !== 'WAITING' && prevStatus.current !== 'PAUSED') {
@@ -883,13 +992,18 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
       want.target.set(eng.x, 1.0, eng.z).addScaledVector(fwd, 1.2)
       want.pos.set(eng.x, 3.6, eng.z).addScaledVector(fwd, -5.6).addScaledVector(left, -1.6)
     }
+    if (lockRad.current !== null) {
+      // trainer-locked angle: keep following, but always from the entered direction
+      const th = lockRad.current
+      want.pos.copy(want.target).add(new Vector3(Math.sin(th) * 5.8, 2.6, Math.cos(th) * 5.8))
+    }
     const k = 1 - Math.exp(-dt * 2.4)
     c.target.lerp(want.target, k)
     camera.position.lerp(want.pos, k)
     c.update()
   })
   return <OrbitControls ref={controls} makeDefault enableDamping dampingFactor={0.12} maxPolarAngle={Math.PI * 0.495} minDistance={0.8} maxDistance={140}
-    onStart={() => trainingStore.setState({ cameraFollow: false })} />
+    onStart={() => trainingStore.setState((s) => ({ cameraFollow: false, viewPreset: { kind: null, seq: s.viewPreset.seq } }))} />
 }
 
 // ------------------------------------------------------------------------------ root
