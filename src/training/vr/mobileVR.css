@@ -1,0 +1,66 @@
+/* Phone VR page: full-screen scene, minimal overlays. */
+html, body, #root { height: 100%; margin: 0; }
+.mvr { position: fixed; inset: 0; overflow: hidden; background: #d6d8db; color: #111; font: 14px/1.4 Inter, system-ui, -apple-system, sans-serif;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.mvr * { box-sizing: border-box; }
+.mvr button { font: inherit; cursor: pointer; }
+.mvr-canvas { position: absolute !important; inset: 0; }
+
+/* menu: bottom sheet over the live scene */
+.mvr-menu { position: absolute; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(440px, calc(100% - 20px));
+  max-height: calc(100% - 24px); overflow-y: auto; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-radius: 18px; padding: 14px; display: grid; gap: 10px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.2); touch-action: pan-y; }
+.mvr-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mvr-top b { font-size: 16px; }
+.mvr-chip { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: #e5e7eb; }
+.mvr-chip.st-connecting, .mvr-chip.st-connected { background: #fef3c7; color: #92400e; }
+.mvr-chip.st-vr-ready { background: #dbeafe; color: #1e40af; }
+.mvr-chip.st-vr-active { background: #dcfce7; color: #166534; }
+.mvr-chip.st-disconnected, .mvr-chip.st-rejected { background: #fee2e2; color: #991b1b; }
+.mvr-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mvr-btn { display: grid; gap: 2px; text-align: left; padding: 12px; border: 0; border-radius: 14px; background: #111; color: #fff; }
+.mvr-btn b { font-size: 15px; }
+.mvr-btn span { font-size: 11.5px; opacity: .75; }
+.mvr-btn:disabled { opacity: .35; }
+.mvr-sensor { font-size: 12.5px; color: #4b5563; }
+.mvr-load, .mvr-msg { font-size: 12.5px; background: #f3f4f6; border-radius: 10px; padding: 7px 10px; color: #374151; }
+.mvr-err { font-size: 12.5px; background: #fef2f2; color: #991b1b; border-radius: 10px; padding: 7px 10px; }
+.mvr-set summary { font-size: 13px; font-weight: 600; color: #2563eb; }
+.mvr-set { display: grid; gap: 8px; }
+.mvr-set[open] { gap: 10px; }
+.mvr-set label { display: grid; gap: 3px; font-size: 12.5px; color: #374151; }
+.mvr-set label b { float: right; font-variant-numeric: tabular-nums; }
+.mvr-set input[type=range] { width: 100%; }
+.mvr-check { display: flex !important; align-items: center; gap: 8px; }
+.mvr-link { justify-self: start; border: 0; background: none; color: #2563eb; padding: 0; font-size: 12.5px; }
+.mvr-leave { border: 1px solid #fecaca; background: #fff; color: #b91c1c; border-radius: 12px; padding: 10px; font-weight: 700; }
+
+/* viewing */
+.mvr-quality { position: absolute; z-index: 5; bottom: 4px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,.5); font-size: 10px; padding: 2px 5px; pointer-events: none; }
+.mvr-exit { position: absolute; z-index: 5; top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left)); width: 40px; height: 40px; border-radius: 50%;
+  border: 0; background: rgba(0,0,0,.35); color: #fff; font-size: 18px; }
+.mvr.is-stereo .mvr-exit { left: 50%; transform: translateX(-50%); width: 34px; height: 34px; font-size: 15px; background: rgba(255,255,255,.18); }
+.mvr-banner { position: absolute; z-index: 5; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(185,28,28,.9); color: #fff; padding: 6px 12px; border-radius: 999px; font-size: 12.5px; }
+.mvr-hint { position: absolute; z-index: 4; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.45); color: #fff; padding: 5px 12px; border-radius: 999px; font-size: 12px; pointer-events: none; }
+.mvr-rotate { position: absolute; z-index: 6; inset: 0; display: grid; place-items: center; padding: 30px; text-align: center; background: rgba(0,0,0,.82); color: #fff; font-size: 17px; }
+
+/* ended / refused / no session */
+.mvr-screen { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 28px; text-align: center; background: #f3f4f6; }
+.mvr-screen h1 { margin: 0; font-size: 22px; }
+.mvr-screen p { margin: 0; max-width: 420px; color: #374151; }
+.mvr-screen .mvr-small { font-size: 12.5px; color: #6b7280; }
+
+/* sensor status + calibration */
+.mvr-sensors { text-align: left; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 12.5px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; }
+.mvr-sensors div { display: flex; justify-content: space-between; gap: 8px; }
+.mvr-sensors span { color: #6b7280; }
+.mvr-sensors b { white-space: nowrap; font-weight: 600; color: #b45309; text-align: right; }
+.mvr-sensors b.ok { color: #166534; }
+.mvr-row { display: flex; gap: 8px; }
+.mvr-sec { flex: 1; border: 1px solid #cbd5e1; background: #fff; border-radius: 12px; padding: 9px; font-weight: 700; color: #111; }
+.mvr-sec:disabled { opacity: .5; }
+.mvr-cal { position: absolute; z-index: 6; inset: 0; display: grid; grid-template-columns: 1fr 1fr; pointer-events: none; }
+.mvr-cal div { display: grid; place-content: center; justify-items: center; gap: 6px; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+.mvr-cal b { font-size: 44px; line-height: 1; width: 72px; height: 72px; display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.45); }
+.mvr-cal span { font-size: 14px; font-weight: 600; background: rgba(0,0,0,.45); padding: 3px 10px; border-radius: 999px; }
+.mvr-banner-low { top: auto; bottom: 14px; pointer-events: none; }

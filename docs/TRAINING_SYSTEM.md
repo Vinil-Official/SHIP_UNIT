@@ -92,7 +92,7 @@ Any failure stops the sequence with FAULT and is logged. Failures include: no st
 
 ## 5. Assumptions
 
-These are listed in `simConfig.ts` (`ASSUMPTIONS`) and shown in the PARAMETERS tab:
+These are listed in `simConfig.ts` (`ASSUMPTIONS`). The PARAMETERS tab now shows only the live tank and H₂S monitoring cards (see "Scenario-based troubleshooting"); the earlier lineup, voice, connection and collision tables were removed from it, and the same data stays in the component panels and the event log:
 
 - Drawing scale: 3 mm per drawing unit.
 - Pipe elevation: 0.4 m.
@@ -127,7 +127,7 @@ These are listed in `simConfig.ts` (`ASSUMPTIONS`) and shown in the PARAMETERS t
 - Every placed component carries world-space ports (inlet/outlet/end/nozzle) computed from native GLB port faces in `assetCatalog.ts` (`Mounting`: INLINE / ANGLE / ON_PIPE_END / TANK_ON_DECK).
 - Pipe ends terminate exactly on the port, and bodies are snapped to the pipe centre-line.
 - `layout.connections` records the gap (mm), angle (°) and status for every port. Tolerance: 2 mm / 1.5°.
-- Current result: 90 OK, 0 FAIL, 5 UNVERIFIED (the unidentified items in §4). This is visible in PARAMETERS → "Pipe ↔ component connection validation" and in each component's control panel.
+- Current result: 90 OK, 0 FAIL, 5 UNVERIFIED (the unidentified items in §4). This is visible in each component's control panel.
 
 **Glass pipes** (`render/PlantScene.tsx`)
 - Every pipe run uses `glass pipe.glb` (GP-01, 0.55 m segment along +x). It is drawn as one InstancedMesh, with each segment scaled along its run.
@@ -178,7 +178,7 @@ These are listed in `simConfig.ts` (`ASSUMPTIONS`) and shown in the PARAMETERS t
   - **SOCKET:** pipe cap with a ½" nipple.
   - **Reducer:** a concentric reducer (140 mm) is added wherever the port bore differs from the line bore by more than 3 %. This applies to the V001 hose outlet, the V002 relief outlet and the T001 DN100 nozzle.
   - The glass pipe stops where a reducer or cap starts (`trimStart` / `trimEnd`).
-- **Check.** Each connection reports gap, angle, port bore, pipe bore and joint type, both in PARAMETERS and in the component panel. The straight pipe at each port must also be long enough for its joint hardware.
+- **Check.** Each connection reports gap, angle, port bore, pipe bore and joint type, in the component panel. The straight pipe at each port must also be long enough for its joint hardware.
 - **Current result:** 90 OK, 0 FAIL, 5 UNVERIFIED (the unidentified items); 66 flanges (624 studs), 17 reducers and 4 caps; 0 collision errors; no deck area enclosed.
 
 ### Tank transparency and fuel waves (T001)
@@ -213,3 +213,188 @@ After the connection rework, a browser run (MGO DO-LOWER → mleex4, 4×) showed
 Manual Open/Close was clicked on V004, V005 and V003. Each went TRANSITIONING → OPEN (verified) → CLOSED (verified).
 
 In both runs, valves were verified as "mechanism pose confirmed" and the real voice files played. The engineer monitors (planted-foot drift and hand reach) write warnings to the event log.
+
+## Performance monitor (`src/training/perf/`, enable with `?perf=1`)
+
+- **Enabling it:** open the page with `?perf=1`, e.g. `http://<PC-IP>:5173/?perf=1` from a phone on the same Wi-Fi. Vite listens on all interfaces (`server.host: true`). Without the parameter, nothing is installed.
+- **Frame timing** comes from the existing React Three Fiber loop. `addEffect` runs before the roots update and `addAfterEffect` runs after, so no second loop is created.
+  - Frame interval: the difference between consecutive rAF timestamps.
+  - CPU frame work: the time from the before-effect to the after-effect, i.e. `useFrame` plus render submission.
+  - Each frame writes three numbers into ring buffers. Everything else (statistics, `renderer.info`, memory, resources, UI) is computed once per second.
+  - The monitor measures its own cost and shows it as "monitor overhead". It is about 1–2 ms per second on the test PC.
+- **Definitions** (`stats.ts`, unit-tested in `tests/perfStats.test.ts`):
+  - Average FPS: frames ÷ measured time.
+  - 1 % low: 1000 ÷ the mean of the slowest 1 % of frame intervals.
+  - Minimum FPS: the lowest complete one-second bucket.
+  - P95 / P99: nearest-rank percentiles.
+  - Stall: a frame interval over 50 ms. Severe stall: over 100 ms.
+- **Sources** (a metric that is not supported shows N/A and is never estimated):
+
+  | Metric | Source |
+  |---|---|
+  | JS heap | `performance.memory` (Chromium only) |
+  | Long tasks | Long Tasks API (Chromium) |
+  | Interaction duration | Event Timing API |
+  | Input → next paint | Measured on every browser |
+  | Network | Resource Timing |
+  | Device | Standard navigator / screen / WebGL APIs |
+  | CPU %, GPU %, temperature, total RAM | Not exposed by browsers; always N/A |
+
+- **GLB timing:** `glbInstrumentation.ts` wraps `FileLoader.load`, `GLTFLoader.load` and `GLTFLoader.parse` (three-stdlib, which drei's `useGLTF` uses) to read timestamps only. The arguments and the loaded models are unchanged.
+- **System switching latency:** measured for controls tagged `data-perf-switch` (the tabs, the fuel / manifold / tank selects, the TOP / FRONT / SIDE views). It is the time from the event to after the next paint. Tag any new system switch the same way.
+- **Benchmarks:**
+  - Lengths: 30, 60, 120 or 300 s of active time. Start, Pause, Resume, Stop (saves a partial result) and Reset are available.
+  - A run auto-pauses while the tab is hidden.
+  - Results are stored in localStorage (`perf.benchmarks.v1`, newest 100) with the device, scene, rendering mode and duration. They can be exported as JSON or CSV.
+  - The History tab compares any two runs (A = baseline, B = compared run) as % change per metric, taking into account whether higher or lower is better.
+
+## First-person camera (FPP)
+
+Camera only. The FPP button in the SIMULATION toolbar switches to a free-fly inspection camera. The engineer is never moved, turned or re-posed by it.
+
+- **Entry:** the camera is placed once at the engineer's eye: his position and heading, at the rig's measured height minus 0.11 m (`SIM.fpp.eyeBelowHeadTopM`). After that it moves on its own. It is not attached to the skeleton and does not follow him. The orbit view is saved on entry and restored on exit, and `OrbitControls` is disabled in between.
+- **Controls** (held keys act continuously, with eased acceleration):
+
+  | Input | Action |
+  |---|---|
+  | ↑ / ↓ | forward / back, level along the heading |
+  | ← / → | turn left / right (90°/s, eased) |
+  | H / L | raise / lower; the height target moves and the camera glides to it |
+  | Mouse drag on the 3D view | look (pitch limited to ±85°) |
+  | Esc, or the FPP button again | leave FPP |
+
+  Keys typed into form fields are ignored. A click that ends a look-drag does not open the inspect card.
+- **Limits** (`SIM.fpp`): height 0.35–14 m above deck. Horizontally the camera stays within the layout bounds plus 3 m.
+- **Collision** (`camera/FreeFlyCamera.ts`): the camera is a 0.22 m sphere. It is checked against existing geometry: every component OBB (valves, relief valve, gauges, couplings, vents, tanks, placeholders), using the kernel's `pointObbDistance`, and every pipe-run centreline with its outside radius. A blocked move slides along the obstacle one axis at a time, and a move never increases penetration. The drawing has no walls or room structure, so the deck and the plant boundary are the room limits.
+- **Engineer:**
+  - Entering FPP during a run uses the existing Pause. The engineer, voice and timeline hold still, and the procedure resumes on exit if FPP paused it.
+  - While FPP is on, `EngineerRig` skips its pose (no IK or skeletal update).
+  - Commands that would move the engineer are disabled and refused: Start, Resume, Reset, Skip, answering a dialog, changing the selection, and Troubleshoot.
+  - The engineer is hidden only while the camera is within 0.75 m of him horizontally (inside his head at entry).
+- **Mini-map** (`ui/MiniMap.tsx`): top-down, using world X/Z, oriented like the TOP view (X to the right, Z down).
+  - It shows the deck boundary, pipe routes, valves, relief valves, tanks, gauges, other equipment, the engineer, and the camera dot with a view cone of the horizontal field of view.
+  - The plant is drawn once to an off-screen layer. The camera pose is published from the frame loop (`camera/fppPose.ts`), and only the markers are redrawn. Nothing triggers a React re-render while flying.
+- **Verification:**
+  - `tests/fpp.test.ts`: kinematics, height limits, approach of every component from four sides, a pipe stop, a seeded random flight, and the engineer frozen through a pause and resume in a running procedure.
+  - Browser run in headless Chrome, using real key and mouse events: every control passed. The camera update with collision costs about 41 µs per frame.
+
+## Mobile VR (360° / Cardboard) with laptop camera sync
+
+A phone on the same Wi-Fi views the same ship scene in 360° or Cardboard stereo, and the laptop's camera follows the phone. Only small JSON messages cross the network (WebSocket); no video is streamed.
+
+- **Server** (`vr-server/`, a Vite plugin active in `npm run dev` and `npm run preview`):
+  - WebSocket hub on `/__vr` and `GET /__vr/info`, which returns the port, the LAN IPv4 addresses (detected at request time, Wi-Fi first, virtual adapters last) and the server status. Nothing is hard-coded.
+  - An HTTPS mirror of the dev server on port 5443 (the next free port if taken), with a self-signed certificate made for this PC's addresses and cached in `node_modules/.cache/ship-vr/`. Phone browsers only give gyroscope and WebXR access to secure pages. The phone shows a certificate warning once (Advanced → Proceed).
+  - Sessions: the laptop creates a session (6-character id plus a 128-bit pairing token carried in the QR link). Only one phone is allowed per session, and a second phone is refused with a message. A phone that reconnects with the same client id takes its place again. The host has a 60 s grace period to reload or reconnect. Hello timeout 60 s (a phone busy loading the scene sends its hello late), ping every 5 s.
+  - Connection reliability:
+    - The phone's client id is kept in `localStorage`, so every tab of the same phone browser is the same phone. A re-scanned QR code (new tab) takes over the session at once. The older tab is closed with code 4001 ("replaced") and stops for good, with the message "VR continued in another tab". It never reconnects, so two tabs cannot keep taking the session from each other. A laptop tab replaced the same way also stops.
+    - Client heartbeat: ping every 3 s, dead after 12 s of silence. A late timer (the page's own main thread was blocked by model loading or shader compiling) is not counted as silence. The connect timeout re-arms for the same reason.
+    - Reconnect backoff 0.5 → 3 s. It retries immediately when the page becomes visible again or the network comes back (`visibilitychange`, `online`).
+    - The phone keeps a screen wake lock for the whole VR page, the menu included, and re-acquires it after the page was hidden. A sleeping screen suspends the page and drops the link.
+  - Phone page load (HTTPS port only; the laptop port is untouched):
+    - Chrome keeps no HTTP cache for a page with a certificate error, so every scan downloaded everything again. Responses are now gzipped, and the compressed bytes are cached in memory (`vr-server/gzip.js`).
+    - The diagram JSON is served without its embedded raster images, which the app never uses: 13 MB → 130 KB gzipped.
+    - One cold load went from 50.7 MB to about 11–17 MB.
+    - `ShaderWarmup` compiles new shaders with `compileAsync` (KHR_parallel_shader_compile) while the scene loads. It pauses rendering for at most 2.5 s per change, instead of freezing the first frame.
+- **Laptop** (`vr/VRConnectionPopup.tsx`, `vr/VRSessionManager.ts`): the VR button in the SIMULATION toolbar opens the popup.
+  - The popup shows the server status, an IP picker, the ports, a QR code, the link and a Copy button, an HTTPS/HTTP choice, the session, the connected phone (model, browser, screen, address, gyro, WebXR, mode), the live state, troubleshooting tips, and End VR session.
+  - States: Waiting for mobile → Mobile connected → VR active; also Mobile lost (auto-reconnect), Session ended, and Server error (Retry).
+- **Phone** (`/vr?s=…&k=…`, `vr/MobileVRApp.tsx`):
+  - Renders the same `PlantWorld` and preserves desktop detail and near-field material thresholds. Mobile shadows are disabled. HIGH and ULTRA use fixed resolution; ADAPTIVE uses frame time to adjust resolution.
+  - Menu: 360° view, VR headset (WebXR `immersive-vr` when available, otherwise Cardboard stereo with adjustable IPD, lens offset and barrel distortion), and Exit VR. The view goes full screen and locks to landscape. Both views need working motion sensors; there is no touch-look fallback.
+- **Head tracking** (`vr/DeviceOrientationController.ts`, `vr/MobileVRCameraController.tsx`):
+  - Before a view: motion permission (iOS `requestPermission` for orientation and motion; on Android none is needed), then the sensors are listened to and verified (orientation samples must arrive within 1.5 s). After that tracking is active, the forward direction is calibrated, and the view starts.
+  - The menu's sensor panel shows only measured values: Gyroscope and Accelerometer (from `devicemotion`), Orientation tracking (with event rate), Permission (the real result), Calibration (Complete / Required) and VR status. With no sensor data, on an http page or with permission denied, the view is refused and the reason is shown.
+  - Orientation: `deviceorientation` (the game rotation vector on Android) is converted to a quaternion (three.js DeviceOrientationControls mapping plus screen-rotation compensation, re-read every frame). Yaw, pitch and roll are applied 1:1 with no smoothing. The gyroscope's `rotationRate` (alpha = device x, beta = y, gamma = z, as Chrome maps it) extrapolates the last sample to the frame time (≤ 40 ms) to cut latency.
+  - Calibration: one offset about the vertical, so the wearer's current heading becomes "forward" (the laptop's view). It is set on entering 360°, by Recenter in the menu, or in the headset 3 s after tapping VR headset (a "Look straight ahead" countdown in both eyes, so the phone can be inserted first). The laptop's Recenter view does the same.
+  - In a view, only head movement turns the camera: canvas pointer events are off and there is no touch, mouse or keyboard look.
+- **Stereo sharpness:** the lens pre-distortion magnifies the centre of each eye by `1 + k1 + k2` (up to 1.89×). The eye images are therefore rendered larger by that factor, capped at 1.5× (HIGH), 2× (ULTRA) or 1.25× (ADAPTIVE) and by the GPU texture limit. The eye target is drawn like the screen (tone mapping per fragment), so glass tanks show no HDR speckles.
+- **Camera ownership (no feedback loop):**
+  - The phone owns the view direction and sends a quaternion (including roll) plus yaw, pitch and height (≤ 60 Hz, only when changed).
+  - The laptop owns the viewpoint position. When VR starts from FPP it continues from the FPP camera; otherwise it starts at the engineer's eye, facing what the laptop camera was showing. The start heading is calibrated once so the phone's current heading equals that view.
+  - The laptop camera follows the phone's quaternion. The laptop can move the shared viewpoint with ↑/↓ (along the phone's heading) and H/L (height), with the FPP collision rules. It never sends orientation back.
+- **Simulation sync:** the laptop stays authoritative. `HostSimSync` sends store patches (status, phase, selection, valves, flow, tank volumes, active component, step) at most every 50 ms, plus the engineer pose (≤ 20 Hz, only when changed). Every message carries `seq` and `ts`, and the phone applies them in order. The phone runs no simulation of its own.
+- **Exit:** the phone's ✕ returns to its menu and gives the camera back to the laptop. Exit VR, End VR session, or a lost phone restores the laptop's exact previous camera (orbit, follow or FPP pose), section and simulation state, with no reload.
+- **Verification:**
+  - `tests/vrHub.test.ts`: pairing and relay, bad token, unknown session, busy, reconnect, lost phone replaced by a new phone, bye and end, host resume, LAN address ranking, certificate SAN.
+  - `tests/vrOrientation.test.ts`: heading, pitch and roll mapping, screen-rotation compensation, landscape headset poses (left, right, up, down, behind, tilt), gyroscope-rate prediction per device axis, and stereo supersampling.
+  - Browser run in headless Chrome with an emulated Pixel 7 (landscape, emulated orientation plus virtual gyroscope and accelerometer, touch) over the real HTTPS LAN link: 64 checks passed. They cover refusal with a reason when there is no orientation data, real sensor panel values, calibration required → complete, the headset countdown (tracking live, then recentred), touch drags not moving the camera, head tilt → roll on the laptop, pairing, device info, the same scene, 360 and Cardboard modes, yaw and pitch following, no roll, laptop ↑/H moving the shared viewpoint, valve, flow, status and walking-engineer sync, lost-phone detection and auto-reconnect, refusal of a second phone, Exit VR and Join again, End VR, and exact restore of the FPP and orbit views.
+- **On a real network:** Windows Firewall must allow Node.js on Private networks, and the Wi-Fi must not isolate clients. Vite DevTools is disabled because its LAN badge showed "Unauthorized" on the phone. Use `?vrdebug=1` on the paired phone URL for periodic renderer diagnostics in the browser console.
+
+## Scenario-based troubleshooting (H₂S Emergency Alarm)
+
+The tabs are now **SIMULATION · PARAMETERS · SCENARIO TROUBLESHOOTING**. SCENARIO TROUBLESHOOTING replaces the DISMANTLE placeholder.
+
+### Files
+
+| File | Role |
+|---|---|
+| `src/training/engineering/tankGeometry.ts` | T001 interior geometry: a horizontal cylinder with ellipsoidal heads. Gives the volume below a height and the liquid height for a fill fraction. The 3D tank level (`TankLook`) and the sounding values both use it. |
+| `src/training/scenario/tankParams.ts` | Calculates the 11 tank parameters. Volume is clamped between 0 and capacity. |
+| `src/training/scenario/gasExposure.ts` | Calculates the 8-h TWA and 15-min STEL from the reading history, in 10 s buckets. Each value carries a coverage figure, so an incomplete window is flagged. Also tracks the peak and holds the release profile. |
+| `src/training/config/scenarioConfig.ts` | Configuration: H₂S limits, the example release profile, decay, timings and the fuel property assumptions. |
+| `src/training/scenario/H2SScenarioController.ts` | The scenario's state machine. It holds the `SCENARIO_CARDS` registry, which makes the scenario cards reusable, and the WebAudio alarm horn. |
+| `src/training/scenario/types.ts` | The scenario and gas state types. This state lives in the single training store as `scenario` and `gas`. |
+| `src/training/ui/ScenarioPages.tsx` | The Parameter page, the Scenario page, the live flowchart, the E-stop button and the emergency banner. |
+| `TrainingSequenceManager` | Gains the scenario transfer API: `scenarioLock`, `startScenarioTransfer`, `emergencyStop`, `acknowledgeLineupOverrides`, `routeSinks`, `walkEngineerTo` and `restrictedZone`. |
+
+### Parameter page
+
+The page has 8 cards: the 7 T001 tanks and 1 H₂S monitor.
+
+**Tank values**
+- Level = V / Cap × 100.
+- Available capacity = Cap − V.
+- Quantity (MT) = V × ρ / 1000.
+- Sounding comes from the tank geometry, not a linear height. Ullage = interior height (2376 mm) − sounding.
+- Inlet flow is the live supply rate, but only for the tank that is actually receiving fuel. Outlet flow is 0 because no tank outlet is modelled.
+
+**Flagged assumptions**
+- Capacity of 300 m³ is the existing placeholder; the PDF gives no capacity.
+- Fuel properties (HFO 960 kg/m³ at 45 °C, MGO 860 kg/m³ at 25 °C) are training values.
+- `symbol-4fta4f` is a T001 symbol named "Valve" in the drawing. It is not counted as a tank, which matches §4.
+
+### Scenario flow
+
+The flow runs on the real simulation. Every flowchart node turns green only from validated simulation state, never from a button click.
+
+1. **Simulate.** The scenario does the following, in order:
+   - Takes the transfer lock.
+   - Selects the configured transfer: HFO, FO-UPPER, `symbol-gr7c9x`.
+   - Strokes the 4 lineup valves through `manualOperate`, using the same valve sessions as the procedure.
+   - Logs the same acknowledgement the procedure requires for the unidentified inline item `symbol-4fta4f`.
+   - Checks that the route, with supply running, reaches only the receiving tank.
+   - Starts the INITIAL supply and confirms the tank volume is rising.
+   - Observes a normal atmosphere: 0.0 ppm with the sensor healthy.
+2. **Release.** The example readings are 0 → 1.2 → 3.4 → 4.8 → 6.2 ppm over 16 s.
+3. **Alarm.** Above 5 ppm the scenario raises:
+   - a latched EMERGENCY alarm;
+   - the audible horn;
+   - the red banner on every tab;
+   - the red hazard disc in 3D;
+   - restart lock-out.
+
+   Silencing the horn does not clear the alarm.
+4. **Stop.** The E-stop is validated when:
+   - supply is STOPPED;
+   - the inlet flow is 0;
+   - no edges are flowing;
+   - the tank volume holds.
+5. **Notifications.** Sent to simulated recipients; the event is recorded.
+6. **Personnel.** The engineer walks to the safe area: the free deck corner farthest from the manifold. Teleporting into the restricted zone is refused.
+7. **Independent measurement.** A simulated qualified person reports after 5 s. A report of 1 ppm or more is **NOT SAFE**: the shutdown is kept and the trainee can measure again. A falling sensor reading alone never clears the alarm.
+8. **Authorization.** Only available after a SAFE report. The authorized person checks the blockers before granting it.
+9. **Manual restart.** Only available after authorization, with the lineup intact and the route reaching the receiving tank only. Fuel flow into the tank must be confirmed before the scenario is **Completed**. It never restarts automatically, and monitoring continues afterwards.
+
+### Interlocks
+
+- Simulate is ignored while a scenario is running.
+- The procedure's Start, Reset, selection and troubleshoot controls are refused while the scenario owns the transfer.
+- If the condition returns (`injectRelease`), the alarm re-latches and the authorization is withdrawn.
+- Reset scenario is separate from acknowledging the alarm.
+- Switching tabs does not interrupt the scenario, because the simulation keeps running in the store.
+
+### Verification
+
+- **Unit tests.** `tests/scenarioCalc.test.ts` covers the formulas, the geometry, clamping, TWA/STEL from history and incomplete windows. `tests/h2sScenario.test.ts` runs the full flow on the real diagram: reactivation, early E-stop failure, and no unauthorized or automatic restart.
+- **Browser test.** Run in headless Chrome. The page has 8 cards with 11 values each. The scenario was driven through every step via the UI, including switching tabs during initialisation, the restart refusal, an UNSAFE first measurement, completion with every node green, and reset.

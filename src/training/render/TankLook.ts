@@ -20,10 +20,8 @@ import {
   type Material, type Object3D, type WebGLProgramParametersWithUniforms, Vector2,
 } from 'three'
 
-export const TANK_SHELL = { axisY: 2.45, radius: 1.2, halfLength: 2.5, headDepth: 0.5 } as const
-const WALL = 0.012
-const IN_R = TANK_SHELL.radius - WALL
-const IN_HEAD = TANK_SHELL.headDepth - WALL
+import { TANK_SHELL, TANK_IN_R as IN_R, TANK_IN_HEAD as IN_HEAD, tankLevelY, TANK_INTERIOR_M3, TANK_BOTTOM_Y } from '../engineering/tankGeometry'
+export { TANK_SHELL, tankLevelY, TANK_INTERIOR_M3, TANK_BOTTOM_Y }
 
 /** Shared clear acrylic replacing "Acrylic_Clear" (render order 3: after the liquid). */
 let acrylic: MeshPhysicalMaterial | null = null
@@ -120,26 +118,6 @@ function interiorGeometry() {
   return g
 }
 
-/**
- * Fuel height for a volume fraction 0…1 of the measured interior: horizontal cylinder (radius IN_R,
- * length 2·halfLength) with two ellipsoidal heads (depth IN_HEAD). Segment volume:
- *   V(h) = L·[R²·acos((R−h)/R) − (R−h)·√(2Rh − h²)] + (a/R)·π·h²·(3R − h)/3
- * (cylinder segment + ellipsoid cap of both heads). Inverted by bisection; returns native y.
- */
-const L_CYL = 2 * TANK_SHELL.halfLength
-const segment = (h: number) => {
-  const R = IN_R, x = Math.min(2 * R, Math.max(0, h))
-  const cyl = R * R * Math.acos((R - x) / R) - (R - x) * Math.sqrt(Math.max(0, 2 * R * x - x * x))
-  return L_CYL * cyl + (IN_HEAD / R) * Math.PI * x * x * (3 * R - x) / 3
-}
-export const TANK_INTERIOR_M3 = segment(2 * IN_R)
-export function tankLevelY(fraction: number) {
-  const f = Math.max(0, Math.min(1, fraction))
-  let lo = 0, hi = 2 * IN_R
-  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (segment(mid) / TANK_INTERIOR_M3 < f) lo = mid; else hi = mid }
-  return TANK_SHELL.axisY - IN_R + (lo + hi) / 2
-}
-export const TANK_BOTTOM_Y = TANK_SHELL.axisY - IN_R
 
 /** One per tank instance (uniforms carry that instance's world → native matrix). */
 export class TankLiquid {

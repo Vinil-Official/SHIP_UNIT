@@ -62,6 +62,17 @@ export class TrainingSequenceManager {
   readonly loco: Locomotion
   readonly valves: ValveOperationController
   rig: RigProbe | null = null
+  /**
+   * Scenario-based troubleshooting (scenario/H2SScenarioController): the owner of a scenario-driven fuel
+   * transfer. While set, the autonomous procedure, selection changes and Reset are refused, and the
+   * transfer (flow, tank volumes, engineer walking) is simulated with status READY.
+   */
+  scenarioLock: string | null = null
+  /** Per-frame callbacks (real dt), run before the simulation step. */
+  readonly tickers: ((dtReal: number) => void)[] = []
+  /** Area personnel must not enter (emergency): engineer teleports into it are refused. */
+  restrictedZone: { x: number; z: number; r: number; reason: string } | null = null
+  private extAcc = 0
 
   /** Read by the renderer every frame. */
   frame: ScriptFrame | null = null
@@ -121,6 +132,7 @@ export class TrainingSequenceManager {
 
   setSelection(fuel: Fuel, manifoldId: string, tankId: string) {
     if (get().status === 'RUNNING' || get().status === 'PAUSED' || get().status === 'WAITING') { log('warn', 'Stop the procedure before changing the selection.'); return }
+    if (this.scenarioLock) { log('warn', `Selection locked by the ${this.scenarioLock} scenario.`); return }
     const m = MANIFOLDS.find((x) => x.id === manifoldId)
     if (!m || m.fuel !== fuel) { this.error(`Invalid selection: manifold ${manifoldId} does not carry ${fuel}.`); return }
     const tanks = get().tankOptions[manifoldId] ?? []
@@ -130,6 +142,7 @@ export class TrainingSequenceManager {
   }
 
   setTroubleshoot(on: boolean) {
+    if (this.scenarioLock) { log('warn', `Troubleshoot mode locked by the ${this.scenarioLock} scenario.`); return }
     if (get().status !== 'READY' && get().status !== 'STOPPED' && get().status !== 'COMPLETE' && get().status !== 'FAULT') { log('warn', 'Troubleshoot mode can be changed only before starting.'); return }
     set({ troubleshoot: on })
     this.reset()
@@ -141,6 +154,7 @@ export class TrainingSequenceManager {
     const st = get().status
     if (st === 'PAUSED') return this.resume()
     if (st !== 'READY') { log('warn', `Start ignored (status ${st}). Use Reset first.`); return }
+    if (this.scenarioLock) { log('warn', `Start ignored — the ${this.scenarioLock} scenario owns the fuel transfer. Reset the scenario first.`); return }
     if (!this.plan) { this.error('No lineup plan — check the selection.'); return }
     if (this.manualOps.size) { log('warn', `Start ignored — manual valve operation in progress (${[...this.manualOps.keys()].join(', ')}).`); return }
     set({ status: 'RUNNING' })
@@ -214,7 +228,9 @@ export class TrainingSequenceManager {
     this.valves.init(valveRecs, () => 0, troubled)
     const vol0 = (SIM.process.visualTankVolumeM3 * SIM.process.initialLevelPercent) / 100
     const tankVolumes: Record<string, number> = {}
-    for (const c of this.comps.values()) if (c.cls === 'tank') tankVolumes[c.id] = vol0
+    const tankFuel: Record<string, Fuel | null> = {}
+    for (const c of this.comps.values()) if (c.cls === 'tank') { tankVolumes[c.id] = vol0; tankFuel[c.id] = vol0 > 0 ? get().selection.fuel : null }
+    this.extAcc = 0
     // engineer start: free deck near the selected manifold
     const start = this.startPoint(manifoldId)
     this.loco.place(start.x, start.z, start.yaw)
@@ -222,7 +238,7 @@ export class TrainingSequenceManager {
     this.flowResult = null
     set({
       status: 'READY', phase: 'STANDBY', plan: this.plan, steps: this.snapshotSteps(), stepIndex: -1, taskIndex: -1, activeComponentId: null,
-      flow: initialFlow, tankVolumes, confirmation: null, overrides: [], log: [],
+      flow: initialFlow, tankVolumes, tankFuel, confirmation: null, overrides: [], log: [],
       engineer: { stage: 'IDLE', x: start.x, z: start.z, yaw: start.yaw, speed: 0, distanceRemaining: 0, routeLength: 0, routeClearance: null, stilesUsed: 0, note: 'Standing by at the manifold' },
     })
     this.updateLineupPreview()
@@ -285,9 +301,25 @@ export class TrainingSequenceManager {
 
   // ======================================================================== frame loop
   update(dtReal: number) {
+    for (const f of this.tickers) f(dtReal)
     this.updateManual(Math.min(0.1, dtReal))
     const st = get().status
-    if (st !== 'RUNNING' && st !== 'WAITING') return
+    if (st !== 'RUNNING' && st !== 'WAITING') {
+      // scenario-driven transfer: same flow / tank / engineer simulation, without the procedure steps
+      if (this.scenarioLock && st === 'READY') {
+        this.extAcc += Math.min(0.1, dtReal) * get().timeScale
+        let n = 0
+        while (this.extAcc >= FIXED_DT && n++ < 32) {
+          this.extAcc -= FIXED_DT
+          this.simTime += FIXED_DT
+          this.loco.update(FIXED_DT)
+          this.updateFlow(FIXED_DT)
+          if (get().status !== 'READY') break
+        }
+        if (this.simTime - this.lastPublish > 0.1) this.publishEngineer()
+      }
+      return
+    }
     this.acc += Math.min(0.1, dtReal) * get().timeScale
     let n = 0
     while (this.acc >= FIXED_DT && n++ < 32) {
@@ -681,7 +713,8 @@ export class TrainingSequenceManager {
         this.fault(`Tank high-high level alarm (${pct.toFixed(1)}%). Supply stopped.`)
         return
       }
-      set({ tankVolumes, flow: { ...get().flow, receivedM3: get().flow.receivedM3 + dV, pressureKgfCm2: this.pressure } })
+      const tankFuel = get().tankFuel[plan.tankId] === plan.manifold.fuel ? get().tankFuel : { ...get().tankFuel, [plan.tankId]: plan.manifold.fuel }
+      set({ tankVolumes, tankFuel, flow: { ...get().flow, receivedM3: get().flow.receivedM3 + dV, pressureKgfCm2: this.pressure } })
     } else if (Math.abs(get().flow.pressureKgfCm2 - this.pressure) > 0.005) {
       set({ flow: { ...get().flow, pressureKgfCm2: this.pressure } })
     }
@@ -776,8 +809,134 @@ export class TrainingSequenceManager {
     set({ flow: { ...get().flow, lineupEdges: [...r.wettedEdges], lineupSinks: r.sinks } })
   }
 
+  // ======================================================================== scenario transfer API
+  /** Lineup valves the plan opens (route, tank and gauge root valves), in route order. */
+  /** Record the same logged acknowledgement the procedure requires for overridable lineup errors
+   *  (e.g. the unidentified inline item on the HFO route). Returns the ids overridden; non-overridable errors are returned in `blocking`. */
+  acknowledgeLineupOverrides(): { overridden: string[]; blocking: string[] } {
+    const overridden: string[] = []
+    const blocking: string[] = []
+    for (const i of this.plan?.issues ?? []) {
+      if (i.severity !== 'error') continue
+      if (!i.overridable) { blocking.push(i.message); continue }
+      if (this.overrides.has(i.overridable)) continue
+      this.overrides.add(i.overridable)
+      overridden.push(i.overridable)
+      set((s) => ({ overrides: [...s.overrides, { componentId: i.overridable!, at: this.simTime }] }))
+      log('warn', `SCENARIO LINEUP ACKNOWLEDGEMENT: ${i.overridable} (${this.label(i.overridable)}) treated as closed / not part of the flow path, as in the bunkering procedure. Logged.`)
+    }
+    return { overridden, blocking }
+  }
+
+  /** Sinks the route reaches with supply running, honouring logged overrides (same model as updateFlow). */
+  routeSinks(): { id: string; kind: string }[] {
+    const plan = this.plan
+    if (!plan) return []
+    const valves = get().valves
+    return simulateFlow(this.topo, this.comps, {
+      sourceNodeId: plan.manifold.openEndId, supplyRunning: true, valveOpening: (id) => valves[id]?.opening ?? 0,
+      overriddenClosed: this.overrides, intendedTankId: plan.tankId,
+    }).sinks
+  }
+
+  lineupOpenValves() {
+    return (this.plan?.items ?? []).filter((i) => i.action === 'OPEN' && this.comps.get(i.componentId)?.cls === 'valve').map((i) => i.componentId)
+  }
+
+  /** Start the external supply for a scenario-owned transfer (status READY, lineup in place). */
+  startScenarioTransfer(owner: string, mode: 'INITIAL' | 'NORMAL'): { ok: true } | { ok: false; reason: string } {
+    if (this.scenarioLock !== owner) return { ok: false, reason: 'The transfer is not owned by this scenario.' }
+    if (get().status !== 'READY') return { ok: false, reason: `Simulation status is ${get().status}.` }
+    if (!this.plan) return { ok: false, reason: 'No lineup plan.' }
+    this.flowKey = ''
+    this.setSupply(mode)
+    log('info', `SCENARIO: fuel transfer started (${mode === 'INITIAL' ? SIM.process.exampleInitialRateM3h : SIM.process.exampleTransferRateM3h} m³/h) ${this.plan.manifold.id} → ${this.plan.tankId}.`)
+    return { ok: true }
+  }
+
+  /** Emergency stop of the fuel transfer: external supply stopped at once (any mode). */
+  emergencyStop(reason: string) {
+    const running = get().flow.supply !== 'STOPPED'
+    if (running) this.setSupply('STOPPED')
+    log('error', `EMERGENCY STOP: ${reason}${running ? ' — fuel transfer stopped.' : ' (no transfer was running).'}`)
+    if (get().status === 'RUNNING' || get().status === 'WAITING' || get().status === 'PAUSED') this.stop()
+    return running
+  }
+
+  /** Walk the engineer to (x, z) along a collision-free deck route. */
+  walkEngineerTo(x: number, z: number, note: string, onDone: () => void): { ok: true; lengthM: number } | { ok: false; reason: string } {
+    const st = get().status
+    if (st === 'RUNNING' || st === 'WAITING' || st === 'PAUSED') return { ok: false, reason: 'The procedure owns the engineer.' }
+    const path = this.nav.findPath(this.loco.pos, { x, z })
+    if (!path.ok) return { ok: false, reason: path.reason }
+    this.epoch++
+    set({ engineer: { ...get().engineer, stage: 'WALKING', note, routeLength: path.length } })
+    this.loco.walk(path, () => { set({ engineer: { ...get().engineer, stage: 'IDLE', note: 'Arrived' } }); onDone() })
+    return { ok: true, lengthM: path.length }
+  }
+
+  /** World position of the selected manifold connection (bunkering area). */
+  manifoldPoint(manifoldId = get().selection.manifoldId) {
+    const m = MANIFOLDS.find((x) => x.id === manifoldId)
+    const n = m ? this.topo.nodes.get(m.openEndId) : null
+    return n ? this.layout.toWorld({ x: n.x, y: n.y }) : null
+  }
+
   // ======================================================================== helpers
   opening(id: string) { return get().valves[id]?.opening ?? 0 }
+
+  /**
+   * Where to stand to look at / work on a component (map teleport): the engineer's operating position
+   * (chooseStandPoint, as in a procedure) when the component has one, otherwise the nearest free deck
+   * spot around its footprint, facing it. `focus` = component centre (for the camera). Pure query.
+   */
+  teleportSpot(id: string, from: { x: number; z: number }): { ok: true; x: number; z: number; yaw: number; focus: Vector3; note: string } | { ok: false; reason: string } {
+    const pc = this.layout.components.get(id)
+    if (!pc?.obb) return { ok: false, reason: `${id} has no placed 3D position.` }
+    const o = pc.obb
+    const focus = new Vector3(o.c[0], o.c[1], o.c[2])
+    try {
+      const sp = chooseStandPoint(pc, this.opening(id), from, this.nav, this.validator)
+      if (sp.ok) return { ok: true, x: sp.stand.x, z: sp.stand.z, yaw: sp.stand.yaw, focus, note: `operating position (${sp.stand.note})` }
+    } catch { /* no operating geometry: use a free spot */ }
+    // footprint half-extents on the deck, then rings of candidates outward, nearest to `from` first
+    const ex = Math.abs(o.u[0][0]) * o.h[0] + Math.abs(o.u[1][0]) * o.h[1] + Math.abs(o.u[2][0]) * o.h[2]
+    const ez = Math.abs(o.u[0][2]) * o.h[0] + Math.abs(o.u[1][2]) * o.h[1] + Math.abs(o.u[2][2]) * o.h[2]
+    const toFrom = Math.atan2(from.x - focus.x, from.z - focus.z)
+    for (let r = Math.hypot(ex, ez) * 0.75 + 0.6; r < Math.hypot(ex, ez) + 4; r += 0.25) {
+      const cands: { x: number; z: number; d: number }[] = []
+      for (let i = 0; i < 32; i++) {
+        const a = toFrom + (i / 32) * Math.PI * 2
+        const x = focus.x + Math.sin(a) * r, z = focus.z + Math.cos(a) * r
+        if (this.nav.isFree(x, z)) cands.push({ x, z, d: Math.hypot(x - from.x, z - from.z) })
+      }
+      if (cands.length) {
+        cands.sort((a, b) => a.d - b.d)
+        const c = cands[0]
+        return { ok: true, x: c.x, z: c.z, yaw: Math.atan2(focus.x - c.x, focus.z - c.z), focus, note: `free deck ${r.toFixed(1)} m from its centre` }
+      }
+    }
+    return { ok: false, reason: `No free deck space next to ${id}.` }
+  }
+
+  /** Map teleport: place the idle engineer at a component (not while a procedure is in progress). */
+  teleportEngineer(id: string): { ok: true; x: number; z: number; yaw: number; focus: Vector3 } | { ok: false; reason: string } {
+    const rz = this.restrictedZone
+    if (rz) {
+      const spot = this.teleportSpot(id, this.loco.pos)
+      if (spot.ok && Math.hypot(spot.x - rz.x, spot.z - rz.z) < rz.r) return { ok: false, reason: `Restricted area — ${rz.reason}. Personnel must not enter until it is declared safe.` }
+    }
+    const st = get().status
+    if (st === 'RUNNING' || st === 'WAITING' || st === 'PAUSED') return { ok: false, reason: 'The procedure is in progress — Stop it before teleporting the engineer.' }
+    if (st === 'LOADING' || st === 'ERROR') return { ok: false, reason: `Not available (status ${st}).` }
+    const spot = this.teleportSpot(id, { x: this.loco.pos.x, z: this.loco.pos.z })
+    if (!spot.ok) return spot
+    this.loco.place(spot.x, spot.z, spot.yaw)
+    this.epoch++
+    set({ engineer: { ...get().engineer, stage: 'IDLE', x: spot.x, z: spot.z, yaw: spot.yaw, speed: 0, distanceRemaining: 0, note: `Teleported to ${this.label(id)}` } })
+    log('info', `Engineer teleported to ${this.label(id)} (${id}): ${spot.note}.`)
+    return spot
+  }
 
   private fault(reason: string) {
     this.voice.stop(true)

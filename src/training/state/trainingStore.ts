@@ -11,6 +11,7 @@ import type { Issue } from '../engineering/topology'
 import type { CollisionReport } from '../engineering/collision/EngineeringCollisionValidator'
 import type { Adjustment } from '../engineering/layout'
 import type { Fuel } from '../config/plantConfig'
+import { initialGas, initialScenario, type GasState, type ScenarioState } from '../scenario/types'
 
 export type SessionStatus = 'LOADING' | 'READY' | 'RUNNING' | 'PAUSED' | 'WAITING' | 'STOPPED' | 'COMPLETE' | 'FAULT' | 'ERROR'
 export type EngineerStage = 'IDLE' | 'PLANNING' | 'WALKING' | 'TURNING' | 'EXPLAINING' | 'REACHING' | 'OPERATING' | 'CHECKING' | 'INSPECTING' | 'RELEASING' | 'VALIDATING'
@@ -49,6 +50,8 @@ export interface TrainingState {
   voice: VoiceState
   flow: FlowState
   tankVolumes: Record<string, number>
+  /** Fuel held by each tank (null = empty). */
+  tankFuel: Record<string, Fuel | null>
   confirmation: PendingConfirmation | null
   overrides: { componentId: string; at: number }[]
   log: LogEntry[]
@@ -70,6 +73,18 @@ export interface TrainingState {
   /** Standard views (whole plant fitted): TOP = straight down, FRONT = from +Z (0°), SIDE = from +X (90°).
    *  kind null once the trainer changes the angle / unlocks. seq increments on every request. */
   viewPreset: { kind: ViewPreset | null; seq: number }
+  /** First-person free-fly camera active (camera only — the engineer stays where he is). */
+  fpp: boolean
+  /** Mobile VR: the phone owns the camera direction (HostCameraController). Never synchronised. */
+  vrCamera: boolean
+  /** Map teleport of the first-person camera: stand point (x, z), heading toward `focus`. seq per request. */
+  fppTeleport: { x: number; z: number; focus: [number, number, number]; seq: number }
+  /** Map teleport of the engineer: the orbit camera flies to frame him and the component. seq per request. */
+  cameraFocus: { x: number; z: number; focus: [number, number, number]; seq: number }
+  /** Scenario-based troubleshooting (scenario/H2SScenarioController). */
+  scenario: ScenarioState
+  /** Atmospheric H₂S monitor of the bunkering area. */
+  gas: GasState
 }
 
 export type ViewPreset = 'TOP' | 'FRONT' | 'SIDE'
@@ -93,6 +108,7 @@ export const trainingStore = createStore<TrainingState>(() => ({
   voice: { status: 'idle', voiceId: null, componentId: null, url: null, transcript: null, message: null, position: 0, duration: 0 },
   flow: initialFlow,
   tankVolumes: {},
+  tankFuel: {},
   confirmation: null,
   overrides: [],
   log: [],
@@ -108,6 +124,12 @@ export const trainingStore = createStore<TrainingState>(() => ({
   viewRequest: 0,
   viewAzimuth: { deg: null, seq: 0 },
   viewPreset: { kind: null, seq: 0 },
+  fpp: false,
+  vrCamera: false,
+  fppTeleport: { x: 0, z: 0, focus: [0, 0, 0], seq: 0 },
+  cameraFocus: { x: 0, z: 0, focus: [0, 0, 0], seq: 0 },
+  scenario: initialScenario(),
+  gas: initialGas(),
 }))
 
 let t0 = typeof performance !== 'undefined' ? performance.now() : 0

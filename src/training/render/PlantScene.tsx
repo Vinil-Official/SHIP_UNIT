@@ -12,7 +12,7 @@ import { instantiate, prepareGlb, transmissiveMeshes } from './GlbPrep'
 import { TankLiquid } from './TankLook'
 import { SteamPlume } from './Particles'
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, EdgesGeometry, Group, InstancedMesh, LatheGeometry, Matrix4, Mesh,
+  BoxGeometry, MeshBasicMaterial, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, EdgesGeometry, Group, InstancedMesh, LatheGeometry, Matrix4, Mesh,
   MeshPhysicalMaterial, MeshStandardMaterial, Object3D, PMREMGenerator, Quaternion, ShaderMaterial, Spherical, SRGBColorSpace, TextureLoader, Vector2, Vector3,
   type PerspectiveCamera,
 } from 'three'
@@ -26,6 +26,10 @@ import { placementManifest } from '../engineering/layout'
 import { trainingStore, log, VIEW_PRESET_AZIMUTH } from '../state/trainingStore'
 import { useTraining, getDiagram } from '../ui/TrainingUIController'
 import { MechanismBinding } from './MechanismBinding'
+import { PerfProbe } from '../perf/PerfProbe'
+import { FppCamera } from './FppCamera'
+import { HostCameraController } from './HostCameraController'
+import { RENDER } from './renderContext'
 import { HumanAnimationController } from '../engineer/HumanAnimationController'
 import { Locomotion } from '../engineer/Locomotion'
 import { GLB_FILES } from '../config/assetUrls'
@@ -35,9 +39,14 @@ import { SIM } from '../config/simConfig'
 import { CLASS_LABEL } from '../engineering/EngineeringComponentMapper'
 
 const ACCENT = '#16a34a'
-/** Fastener-type parts (GlbPrep.DETAIL_PART) are hidden beyond DETAIL_DISTANCE_M — rendering LOD only. */
-const DETAIL_DISTANCE_M = 9
+/** Fastener-type parts (GlbPrep.DETAIL_PART) are hidden beyond RENDER.detailDistanceM — rendering LOD only. */
 const get = trainingStore.getState
+/** Component click → info card. In FPP a mouse drag looks around, so a click that ends a drag is ignored. */
+const inspect = (id: string) => (e: { stopPropagation: () => void; delta: number }) => {
+  e.stopPropagation()
+  if (get().fpp && e.delta > 4) return
+  trainingStore.setState({ inspectedComponentId: id })
+}
 
 // ------------------------------------------------------------------------------ error boundary
 class AssetBoundary extends Component<{ fallback: ReactNode; what: string; children: ReactNode }, { failed: boolean }> {
@@ -529,7 +538,7 @@ function Placeholder({ pc, note }: { pc: PlacedComponent; note: string }) {
   const c = pc.obb?.c ?? pc.position.toArray()
   const geo = useMemo(() => new BoxGeometry(h[0] * 2, h[1] * 2, h[2] * 2), [h])
   return (
-    <group name={`placeholder: ${note}`} position={c as [number, number, number]} onClick={(e) => { e.stopPropagation(); trainingStore.setState({ inspectedComponentId: pc.id }) }}>
+    <group name={`placeholder: ${note}`} position={c as [number, number, number]} onClick={inspect(pc.id)}>
       <mesh geometry={geo}><meshStandardMaterial color="#e3a43a" transparent opacity={0.45} /></mesh>
       <lineSegments geometry={useMemo(() => new EdgesGeometry(geo), [geo])}><lineBasicMaterial color="#9a5b00" /></lineSegments>
     </group>
@@ -581,19 +590,22 @@ function GlbComponent({ pc, manager }: { pc: PlacedComponent; manager: TrainingS
     if (binding.missing.length) log('error', `${pc.id} (${pc.rec.glbId}): mechanism nodes missing in GLB — ${binding.missing.join(', ')}. Valve verification falls back to logical state.`)
   }, [binding, pc])
   const t = useRef(0)
+  const camPos = useMemo(() => new Vector3(), [])
   useFrame(({ camera, size }, dt) => {
     t.current += dt
+    // world position: on the phone the camera sits in a rig group (WebXR)
+    const cd = camera.getWorldPosition(camPos).distanceTo(centre)
     if (steam) {
       steam.setPixelScale(size.height, (camera as PerspectiveCamera).fov ?? 38)
       steam.step(dt, tankFilling(get(), manager, null), 40)
     }
-    const near = camera.position.distanceTo(centre) < DETAIL_DISTANCE_M + (pc.obb ? Math.hypot(...pc.obb.h) : 0)
+    const near = cd < RENDER.detailDistanceM + (pc.obb ? Math.hypot(...pc.obb.h) : 0)
     if (near !== showDetail.current) {
       showDetail.current = near
       inst.detail.visible = near
-      for (const g of glass) g.mesh.material = camera.position.distanceTo(centre) < 6 ? g.authored : g.standIn
+      for (const g of glass) g.mesh.material = cd < RENDER.transmissionNearM ? g.authored : g.standIn
     }
-    if (near) for (const g of glass) g.mesh.material = camera.position.distanceTo(centre) < 6 ? g.authored : g.standIn
+    if (near) for (const g of glass) g.mesh.material = cd < RENDER.transmissionNearM ? g.authored : g.standIn
     const s = get()
     const mech = pc.rec.manifest!.mechanism
     if (pc.rec.cls === 'valve') {
@@ -612,7 +624,7 @@ function GlbComponent({ pc, manager }: { pc: PlacedComponent; manager: TrainingS
     }
   })
   return (
-    <group userData={{ glbId: pc.rec.glbId }} matrixAutoUpdate={false} matrix={pc.matrix} onClick={(e) => { e.stopPropagation(); trainingStore.setState({ inspectedComponentId: pc.id }) }}>
+    <group userData={{ glbId: pc.rec.glbId }} matrixAutoUpdate={false} matrix={pc.matrix} onClick={inspect(pc.id)}>
       <primitive object={scene} />
     </group>
   )
@@ -640,11 +652,28 @@ function Components({ manager }: { manager: TrainingSequenceManager }) {
 function Highlight({ manager }: { manager: TrainingSequenceManager }) {
   const active = useTraining((s) => s.activeComponentId)
   const inspected = useTraining((s) => s.inspectedComponentId)
+  const focus = useTraining((s) => s.scenario.focusComponentId)
   return (
     <>
       {active && <HighlightBox manager={manager} id={active} colour={ACCENT} />}
       {inspected && inspected !== active && <HighlightBox manager={manager} id={inspected} colour="#2563eb" />}
+      {focus && focus !== active && focus !== inspected && <HighlightBox manager={manager} id={focus} colour="#f59e0b" />}
+      <HazardZone />
     </>
+  )
+}
+
+/** Scenario: affected bunkering area while the H₂S emergency is active (restricted for personnel). */
+function HazardZone() {
+  const zone = useTraining((s) => s.scenario.hazardZone)
+  const fill = useRef<MeshBasicMaterial>(null)
+  useFrame(({ clock }) => { if (fill.current) fill.current.opacity = 0.16 + 0.1 * Math.sin(clock.elapsedTime * 5) })
+  if (!zone) return null
+  return (
+    <group position={[zone.x, 0.012, zone.z]} rotation-x={-Math.PI / 2}>
+      <mesh renderOrder={4}><circleGeometry args={[zone.r, 64]} /><meshBasicMaterial ref={fill} color="#dc2626" transparent opacity={0.2} depthWrite={false} /></mesh>
+      <mesh renderOrder={4}><ringGeometry args={[zone.r - 0.08, zone.r, 96]} /><meshBasicMaterial color="#dc2626" transparent opacity={0.9} depthWrite={false} /></mesh>
+    </group>
   )
 }
 
@@ -734,7 +763,16 @@ function EngineerRig({ manager, url }: { manager: TrainingSequenceManager; url: 
   }, [gltf, anim])
   useEffect(() => { manager.rig = anim; return () => { if (manager.rig === anim) manager.rig = null } }, [anim, manager])
   const t = useRef(0), auditT = useRef(0), epoch = useRef(-1), reported = useRef(new Set<string>())
-  useFrame((_, dt) => {
+  const camPos = useMemo(() => new Vector3(), [])
+  useFrame(({ camera }, dt) => {
+    // First-person / VR views: the engineer is hidden only while the camera is inside or right next to
+    // him (he would block the view). FPP is camera-only: he is not re-posed (no skeletal / IK update).
+    const s = get()
+    if (s.fpp || s.vrCamera || RENDER.mobile) {
+      const L = manager.loco, c = camera.getWorldPosition(camPos)
+      root.visible = !(Math.hypot(c.x - L.pos.x, c.z - L.pos.z) < SIM.fpp.hideEngineerWithinM && c.y < anim.heightM + 0.3)
+      if (s.fpp) return
+    } else if (!root.visible) root.visible = true
     t.current += dt
     if (epoch.current !== manager.epoch) { epoch.current = manager.epoch; anim.resetAudit(); reported.current.clear() }
     const L = manager.loco, f = manager.frame
@@ -789,6 +827,9 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
   const viewRequest = useTraining((s) => s.viewRequest)
   const viewAzimuth = useTraining((s) => s.viewAzimuth)
   const viewPreset = useTraining((s) => s.viewPreset)
+  // FPP owns the camera: orbit controls and the follow / view logic stand down (see FppCamera)
+  const fpp = useTraining((s) => s.fpp)
+  const vrCamera = useTraining((s) => s.vrCamera)
   // debug handle (browser verification): camera + orbit controls
   useEffect(() => { const w = window as unknown as { __training?: Record<string, unknown> }; if (w.__training) { w.__training.camera = camera; w.__training.controls = controls.current } })
   const b = manager.layout.bounds
@@ -844,7 +885,7 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
   // ---- standard views (TOP / FRONT / SIDE) --------------------------------------------------
   // Fit the whole plant (layout bounds, equipment height ~4 m) into the camera frustum, fly there
   // (0.9 s eased), then hold the matching angle with the same azimuth lock as the angle input.
-  const fly = useRef<{ p0: Vector3; t0: Vector3; p1: Vector3; t1: Vector3; t: number; az: number } | null>(null)
+  const fly = useRef<{ p0: Vector3; t0: Vector3; p1: Vector3; t1: Vector3; t: number; az: number | null } | null>(null)
   useEffect(() => {
     const c = controls.current
     const kind = viewPreset.kind
@@ -879,6 +920,25 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
     log('info', `View: ${kind.toLowerCase()} view of the whole plant (held at ${VIEW_PRESET_AZIMUTH[kind]}°${kind === 'TOP' ? ', looking straight down' : ''}).`)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewPreset.seq])
+  // ---- map teleport (not FPP): fly to frame the teleported engineer and the component ---------
+  const cameraFocus = useTraining((s) => s.cameraFocus)
+  useEffect(() => {
+    const c = controls.current
+    if (!c || cameraFocus.seq === 0 || fpp || vrCamera) return
+    const f = new Vector3(...cameraFocus.focus)
+    const eng = new Vector3(cameraFocus.x, 1.1, cameraFocus.z)
+    const t1 = eng.clone().lerp(f, 0.5)
+    const d = f.clone().sub(eng).setY(0)
+    if (d.lengthSq() < 1e-6) d.copy(Locomotion.facing(manager.loco.yaw))
+    d.normalize()
+    const right = new Vector3(-d.z, 0, d.x)
+    const p1 = eng.clone().addScaledVector(d, -6.5).addScaledVector(right, 2.2).setY(eng.y + 3.6)
+    turn.current = null
+    setLock(null)
+    trainingStore.setState({ cameraFollow: false })
+    fly.current = { p0: camera.position.clone(), t0: c.target.clone(), p1, t1, t: 0, az: null }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraFocus.seq])
   useEffect(() => {
     camera.position.copy(overview.pos)
     controls.current?.target.copy(overview.target)
@@ -924,7 +984,7 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
   useFrame((_, dt) => {
     const s = get()
     const c = controls.current
-    if (!c) return
+    if (!c || s.fpp || s.vrCamera) return
     // live angle readout (toolbar)
     const deg = Math.round(((c.getAzimuthalAngle() * 180) / Math.PI + 360) % 360)
     if (deg !== nowDeg.current) { nowDeg.current = deg; const el = document.getElementById('cam-angle-now'); if (el) el.textContent = String(deg % 360) }
@@ -935,7 +995,7 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
       const e = f.t < 0.5 ? 2 * f.t * f.t : 1 - Math.pow(-2 * f.t + 2, 2) / 2
       camera.position.lerpVectors(f.p0, f.p1, e)
       c.target.lerpVectors(f.t0, f.t1, e)
-      if (f.t >= 1) { fly.current = null; setLock(f.az) }
+      if (f.t >= 1) { fly.current = null; if (f.az !== null) setLock(f.az) }
       c.update()
       return
     }
@@ -1002,28 +1062,51 @@ function CameraRig({ manager }: { manager: TrainingSequenceManager }) {
     camera.position.lerp(want.pos, k)
     c.update()
   })
-  return <OrbitControls ref={controls} makeDefault enableDamping dampingFactor={0.12} maxPolarAngle={Math.PI * 0.495} minDistance={0.8} maxDistance={140}
+  return <OrbitControls ref={controls} makeDefault enabled={!fpp && !vrCamera} enableDamping dampingFactor={0.12} maxPolarAngle={Math.PI * 0.495} minDistance={0.8} maxDistance={140}
     onStart={() => trainingStore.setState((s) => ({ cameraFollow: false, viewPreset: { kind: null, seq: s.viewPreset.seq } }))} />
 }
 
 // ------------------------------------------------------------------------------ root
-export function PlantScene({ manager }: { manager: TrainingSequenceManager }) {
+/**
+ * The ship environment itself (lights, deck, pipes, components, engineer) — shared by the laptop
+ * simulator and the phone VR page, so both render the same scene from the same assets.
+ */
+export function PlantWorld({ manager }: { manager: TrainingSequenceManager }) {
   return (
-    <Canvas shadows="percentage" dpr={[1, 1.5]} gl={{ antialias: true, alpha: true }} camera={{ fov: 38, near: 0.05, far: 600, position: [20, 30, 30] }}
-      onPointerMissed={() => trainingStore.setState({ inspectedComponentId: null })} style={{ background: 'transparent' }}>
+    <>
       <hemisphereLight args={['#ffffff', '#9aa1a8', 0.9]} />
       <directionalLight position={[18, 30, 14]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-40} shadow-camera-right={40} shadow-camera-top={40} shadow-camera-bottom={-40} />
       <directionalLight position={[-20, 12, -18]} intensity={0.5} />
-      <SimDriver manager={manager} />
       <Deck manager={manager} />
       <Pipes manager={manager} />
       {SHOW_STILES && <Stiles manager={manager} />}
       <Components manager={manager} />
       <Highlight manager={manager} />
-      <LabelProjector manager={manager} />
       <Engineer manager={manager} />
+    </>
+  )
+}
+
+/** Takes over rendering (priority 1): the frame loop keeps running — the simulation is driven from
+ *  useFrame — but the scene is not drawn while the 3D view is hidden (PARAMETERS / SCENARIO tabs). */
+function RenderGate({ visible }: { visible: boolean }) {
+  useFrame(({ gl, scene, camera }) => { if (visible) gl.render(scene, camera) }, 1)
+  return null
+}
+
+export function PlantScene({ manager, visible = true }: { manager: TrainingSequenceManager; visible?: boolean }) {
+  return (
+    <Canvas shadows="percentage" dpr={[1, 1.5]} gl={{ antialias: true, alpha: true }} camera={{ fov: 38, near: 0.05, far: 600, position: [20, 30, 30] }}
+      onPointerMissed={() => trainingStore.setState({ inspectedComponentId: null })} style={{ background: 'transparent' }}>
+      <SimDriver manager={manager} />
+      <RenderGate visible={visible} />
+      <PerfProbe />
+      <PlantWorld manager={manager} />
+      <LabelProjector manager={manager} />
       <CameraRig manager={manager} />
+      <FppCamera manager={manager} />
+      <HostCameraController manager={manager} />
     </Canvas>
   )
 }

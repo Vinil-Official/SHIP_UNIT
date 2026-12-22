@@ -90,6 +90,40 @@ export const SIM = {
     halfLengthM: 0.6,
     widthM: 0.72,
   },
+  /**
+   * First-person (FPP) free-fly inspection camera. Camera only: the engineer is never moved or
+   * re-posed by it. Viewing comfort values, not engineering data.
+   */
+  fpp: {
+    /** Eye height below the top of the engineer's head (HeadTop_End) at entry. */
+    eyeBelowHeadTopM: 0.11,
+    /** Fallback entry eye height when the rig has not loaded. */
+    defaultEyeM: 1.62,
+    /** Horizontal speed while an arrow key is held. */
+    moveSpeedMps: 2.4,
+    /** Horizontal acceleration smoothing (1/s, exponential). */
+    moveResponse: 9,
+    /** Vertical (H / L) rate of the height target. */
+    liftSpeedMps: 1.6,
+    /** Height interpolation smoothing (1/s, exponential) toward the target height. */
+    liftResponse: 7,
+    /** Height limits of the camera centre above deck. */
+    minHeightM: 0.35,
+    maxHeightM: 14,
+    /** Look sensitivity (rad per pixel of mouse drag) and pitch limit. */
+    lookRadPerPx: 0.0032,
+    lookResponse: 22,
+    /** ← / → turn rate (rad/s, 90°/s) and how quickly the turn eases in / out (1/s). */
+    turnRateRadPs: Math.PI / 2,
+    turnResponse: 8,
+    maxPitchRad: (85 * Math.PI) / 180,
+    /** Collision sphere radius of the camera (kept clear of pipes, valves, tanks, equipment). */
+    collisionRadiusM: 0.22,
+    /** The camera may leave the layout bounds by this much (deck edge, SIM.nav.marginM). */
+    boundsMarginM: 3,
+    /** Hide the engineer while the camera is this close to him horizontally (and not far above). */
+    hideEngineerWithinM: 0.75,
+  },
   process: {
     /** SOURCED: PDF p.02 "F.O./D.O. utility pressure 3 kgf/cm²" (specified fluid condition). */
     nominalPressureKgfCm2: 3,

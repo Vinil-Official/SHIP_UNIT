@@ -1,19 +1,21 @@
 /**
  * Application shell following the supplied UI reference: black sidebar (ESTEEM DISCOVERY), top bar
  * (search, "Procedure based training" pill, user chip), white card with SIMULATION / PARAMETERS /
- * DISMANTLE tabs, TROUBLESHOOTE toggle, three icon buttons, large 3D viewport and footer breadcrumb
+ * SCENARIO TROUBLESHOOTING tabs, TROUBLESHOOTE toggle, three icon buttons, large 3D viewport and footer breadcrumb
  * with "Overall parameters". The training panel lives inside the viewport card.
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useTraining, commands, initTraining, getManager, onManagerReady, progressOf } from './TrainingUIController'
+import { useTraining, commands, initTraining, getManager, getScenario, onManagerReady, progressOf } from './TrainingUIController'
+import { ParametersPage, ScenarioPage, EmergencyBanner } from './ScenarioPages'
 import { trainingStore } from '../state/trainingStore'
 import { PlantScene } from '../render/PlantScene'
 import { MANIFOLDS, FUEL_INFO, type Fuel } from '../config/plantConfig'
-import { ASSUMPTIONS, SIM } from '../config/simConfig'
+import { SIM } from '../config/simConfig'
 import { CLASS_LABEL } from '../engineering/EngineeringComponentMapper'
-import { VOICE_FILES } from '../config/assetUrls'
 import type { TrainingSequenceManager } from '../procedure/TrainingSequenceManager'
 import { valveDisplayState } from '../procedure/ValveOperationController'
+import { MiniMap } from './MiniMap'
+import { VRButton } from '../vr/VRConnectionPopup'
 import './training.css'
 
 // ------------------------------------------------------------------------------ icons
@@ -128,21 +130,31 @@ function TopBar({ manager, navHidden, onToggleNav }: { manager: TrainingSequence
 // ------------------------------------------------------------------------------ training panel
 const STATUS_LABEL: Record<string, string> = { LOADING: 'Loading', READY: 'Ready', RUNNING: 'Running', PAUSED: 'Paused', WAITING: 'Awaiting confirmation', STOPPED: 'Stopped', COMPLETE: 'Complete', FAULT: 'Fault', ERROR: 'Error' }
 
+function ScenarioNote({ onOpen }: { onOpen: () => void }) {
+  const st = useTraining((s) => s.scenario.status)
+  if (st === 'NOT_STARTED') return null
+  return <div className="scen-note">H₂S scenario: <b>{st.replace(/_/g, ' ').toLowerCase()}</b> — the transfer is controlled from <button onClick={onOpen}>Scenario Troubleshooting</button></div>
+}
+
 function Controls() {
   const status = useTraining((s) => s.status)
   const stage = useTraining((s) => s.engineer.stage)
   const voice = useTraining((s) => s.voice.status)
   const ts = useTraining((s) => s.timeScale)
+  // first-person view is camera-only: controls that would move the engineer wait until it is closed
+  const fpp = useTraining((s) => s.fpp)
+  const fppTip = fpp ? 'Not available in first-person view (the engineer stays still) — press Esc to exit' : undefined
   const running = status === 'RUNNING' || status === 'WAITING'
+  const scen = useTraining((s) => s.scenario.status !== 'NOT_STARTED')
   return (
     <div className="tp-controls">
-      <button className="btn btn-primary" disabled={status !== 'READY'} onClick={commands.start}>▶ Start</button>
+      <button className="btn btn-primary" disabled={fpp || scen || status !== 'READY'} title={scen ? 'The H₂S scenario owns the transfer — Reset scenario first' : fppTip} onClick={commands.start}>▶ Start</button>
       <button className="btn" disabled={!running} onClick={commands.pause}>❚❚ Pause</button>
-      <button className="btn" disabled={status !== 'PAUSED' && voice !== 'blocked'} onClick={commands.resume}>⏵ Resume</button>
+      <button className="btn" disabled={fpp || (status !== 'PAUSED' && voice !== 'blocked')} title={fppTip} onClick={commands.resume}>⏵ Resume</button>
       <button className="btn btn-danger" disabled={!(running || status === 'PAUSED')} onClick={commands.stop}>■ Stop</button>
       <button className="btn" disabled={voice === 'idle' || voice === 'missing'} onClick={commands.replayVoice}>↻ Replay voice</button>
-      <button className="btn" disabled={stage !== 'EXPLAINING' || status !== 'RUNNING'} title="Only the voice explanation may be skipped" onClick={commands.skip}>⏭ Skip instruction</button>
-      <button className="btn" disabled={status === 'LOADING'} onClick={commands.reset}>⟲ Reset</button>
+      <button className="btn" disabled={fpp || stage !== 'EXPLAINING' || status !== 'RUNNING'} title={fppTip ?? 'Only the voice explanation may be skipped'} onClick={commands.skip}>⏭ Skip instruction</button>
+      <button className="btn" disabled={fpp || scen || status === 'LOADING'} title={scen ? 'Use Reset scenario on the Scenario Troubleshooting page' : fppTip} onClick={commands.reset}>⟲ Reset</button>
       <div className="tp-speed" title="Simulation speed">
         {[1, 2, 4].map((k) => <button key={k} className={ts === k ? 'is-on' : ''} onClick={() => commands.setTimeScale(k)}>{k}×</button>)}
       </div>
@@ -154,7 +166,9 @@ function Selection() {
   const sel = useTraining((s) => s.selection)
   const opts = useTraining((s) => s.tankOptions)
   const status = useTraining((s) => s.status)
-  const locked = !(status === 'READY' || status === 'STOPPED' || status === 'COMPLETE' || status === 'FAULT' || status === 'ERROR')
+  const fpp = useTraining((s) => s.fpp)
+  const scen = useTraining((s) => s.scenario.status !== 'NOT_STARTED')
+  const locked = fpp || scen || !(status === 'READY' || status === 'STOPPED' || status === 'COMPLETE' || status === 'FAULT' || status === 'ERROR')
   const manifolds = MANIFOLDS.filter((m) => m.fuel === sel.fuel)
   const label = (id: string) => getManager()?.label(id) ?? id
   const pick = (fuel: Fuel, manifoldId?: string, tankId?: string) => {
@@ -164,13 +178,13 @@ function Selection() {
   }
   return (
     <div className="tp-sel">
-      <label>Fuel<select disabled={locked} value={sel.fuel} onChange={(e) => pick(e.target.value as Fuel)}>
+      <label>Fuel<select data-perf-switch="system:fuel" disabled={locked} value={sel.fuel} onChange={(e) => pick(e.target.value as Fuel)}>
         {(['HFO', 'MGO'] as Fuel[]).map((f) => <option key={f} value={f}>{f} — {FUEL_INFO[f].name}</option>)}
       </select></label>
-      <label>Manifold<select disabled={locked} value={sel.manifoldId} onChange={(e) => pick(sel.fuel, e.target.value)}>
+      <label>Manifold<select data-perf-switch="system:manifold" disabled={locked} value={sel.manifoldId} onChange={(e) => pick(sel.fuel, e.target.value)}>
         {manifolds.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
       </select></label>
-      <label>Receiving tank<select disabled={locked} value={sel.tankId} onChange={(e) => pick(sel.fuel, sel.manifoldId, e.target.value)}>
+      <label>Receiving tank<select data-perf-switch="system:tank" disabled={locked} value={sel.tankId} onChange={(e) => pick(sel.fuel, sel.manifoldId, e.target.value)}>
         {(opts[sel.manifoldId] ?? []).map((t) => <option key={t} value={t}>{label(t)} · {t.replace('symbol-', '')}</option>)}
       </select></label>
     </div>
@@ -352,56 +366,6 @@ function InspectCard() {
   )
 }
 
-// ------------------------------------------------------------------------------ parameters tab
-function Parameters() {
-  const s = useTraining((x) => x)
-  const m = getManager()
-  if (!m) return null
-  const counts = new Map<string, number>()
-  for (const c of m.comps.values()) counts.set(c.glbId, (counts.get(c.glbId) ?? 0) + 1)
-  return (
-    <div className="params">
-      <section>
-        <h4>Approved lineup (derived from Diagram_json — {s.plan?.manifold.label} → {s.plan?.tankId})</h4>
-        <table><thead><tr><th>#</th><th>Component</th><th>Type</th><th>Role</th><th>Action</th><th>State</th><th>Basis</th></tr></thead>
-          <tbody>{s.plan?.items.map((i, n) => {
-            const c = m.comps.get(i.componentId)!
-            const v = s.valves[i.componentId]
-            return <tr key={i.componentId}><td>{n + 1}</td><td className="mono">{i.componentId}</td><td>{c.glbId} {CLASS_LABEL[c.cls]}</td><td>{i.role.replace(/_/g, ' ')}</td><td>{i.action}</td><td>{v ? `${(v.opening * 100).toFixed(0)}%` : '—'}</td><td>{i.basis}</td></tr>
-          })}</tbody></table>
-        {s.plan?.issues.map((i, n) => <p key={n} className={i.severity === 'error' ? 'err' : 'warn'}>{i.severity.toUpperCase()}: {i.message}</p>)}
-      </section>
-      <section>
-        <h4>Voice mapping (by glb_id — src/assets/Voices)</h4>
-        <table><thead><tr><th>glb_id</th><th>Instances</th><th>Voice file</th><th>Transcript</th></tr></thead>
-          <tbody>{[...counts.entries()].sort().map(([g, n]) => <tr key={g}><td>{g}</td><td>{n}</td><td>{VOICE_FILES[g] ? `${g}.mp3` : 'none (unknown)'}</td><td>{[...m.comps.values()].find((c) => c.glbId === g)?.manifest?.voiceTranscript ?? '—'}</td></tr>)}</tbody></table>
-      </section>
-      <section>
-        <h4>Pipe ↔ component connection validation ({m.layout.connections.filter((k) => k.status === 'OK').length} OK · {m.layout.connections.filter((k) => k.status === 'FAIL').length} FAIL · {m.layout.connections.filter((k) => k.status === 'UNVERIFIED').length} unverified — tolerance 2 mm / 1.5°)</h4>
-        <table><thead><tr><th>Component</th><th>glb</th><th>Port</th><th>Line</th><th>Connects to</th><th>Gap</th><th>Angle</th><th>Port bore</th><th>Pipe bore</th><th>Joint</th><th>Result</th></tr></thead>
-          <tbody>{m.layout.connections.map((k, i) => <tr key={i}><td className="mono">{k.componentId}</td><td>{k.glbId}</td><td>{k.role}</td><td className="mono">{k.lineNo || k.edgeId}</td><td className="mono">{k.otherNodeId}</td><td>{k.gapMm === null ? '—' : `${k.gapMm.toFixed(1)} mm`}</td><td>{k.angleDeg === null ? '—' : `${k.angleDeg.toFixed(2)}°`}</td><td>{k.portBoreMm ? `Ø${k.portBoreMm}` : '—'}</td><td>{k.pipeBoreMm ? `Ø${k.pipeBoreMm}` : '—'}</td><td className="small">{k.joint ?? '—'}</td><td className={k.status === 'OK' ? '' : k.status === 'FAIL' ? 'err' : 'warn'}>{k.status}</td></tr>)}</tbody></table>
-      </section>
-      <section>
-        <h4>Collision screening ({s.collision?.checkedPairs ?? 0} pairs)</h4>
-        <p className="note">{s.collision?.disclaimer}</p>
-        <ul>{s.collision?.findings.filter((f) => f.severity !== 'info').map((f, i) => <li key={i} className={f.severity === 'error' ? 'err' : 'warn'}>{f.detail}</li>)}</ul>
-        {!s.collision?.findings.some((f) => f.severity === 'error') && <p>No collision errors. {s.collision?.findings.filter((f) => f.severity === 'info').length ?? 0} intentional contacts (short spools) exempted.</p>}
-        <p>Navigation: {m.nav.stiles.length} crossover stiles · animation audit: planted-foot drift {(s.animationAudit.maxPlantedDriftM * 1000).toFixed(1)} mm, max reach error {(s.animationAudit.maxReachErrorM * 1000).toFixed(0)} mm</p>
-      </section>
-      <section>
-        <h4>Drawing / data issues (reported, not changed)</h4>
-        <ul>{s.topologyIssues.filter((i) => i.severity !== 'info').map((i, n) => <li key={n} className={i.severity === 'error' ? 'err' : 'warn'}>{i.message}</li>)}</ul>
-        <h4>Layout adjustments (rendering only — diagram coordinates unchanged)</h4>
-        <ul>{[...new Map(s.layoutAdjustments.map((a) => [a.kind + a.detail, a])).values()].slice(0, 12).map((a, n) => <li key={n}>{a.detail}</li>)}</ul>
-      </section>
-      <section>
-        <h4>Assumptions (not in the supplied sources)</h4>
-        <table><tbody>{ASSUMPTIONS.map((a) => <tr key={a.key}><td>{a.key}</td><td>{a.value}</td><td>{a.reason}</td></tr>)}</tbody></table>
-      </section>
-    </div>
-  )
-}
-
 // ------------------------------------------------------------------------------ view angle
 /** Horizontal view angle: type a number (degrees) → the camera turns there and stays (locked).
  *  0° = viewed from +Z, 90° = from +X, 180° = from −Z, 270° = from −X. Unlock → free 360° orbit. */
@@ -425,7 +389,7 @@ function ViewAngle() {
     <>
     <div className="views" role="group" aria-label="Standard views">
       {([['TOP', 'Top view — whole plant from straight above'], ['FRONT', 'Front view — whole plant from +Z (0°)'], ['SIDE', 'Side view — whole plant from +X (90°)']] as const).map(([k, tip]) =>
-        <button key={k} className={preset === k ? 'is-active' : ''} title={tip} onClick={() => commands.setViewPreset(k)}>{k}</button>)}
+        <button key={k} data-perf-switch={`view:${k}`} className={preset === k ? 'is-active' : ''} title={tip} onClick={() => commands.setViewPreset(k)}>{k}</button>)}
     </div>
     <div className={`angle ${locked !== null ? 'is-locked' : ''}`} title="Horizontal view angle. 0° = from +Z, 90° = from +X, 180° = from −Z, 270° = from −X. Zoom and pan stay free.">
       <span className="angle-lbl">ANGLE</span>
@@ -441,11 +405,13 @@ function ViewAngle() {
 }
 
 // ------------------------------------------------------------------------------ app
-type Tab = 'SIMULATION' | 'PARAMETERS' | 'DISMANTLE'
+type Tab = 'SIMULATION' | 'PARAMETERS' | 'SCENARIO'
+const TAB_LABEL: Record<Tab, string> = { SIMULATION: 'SIMULATION', PARAMETERS: 'PARAMETERS', SCENARIO: 'SCENARIO TROUBLESHOOTING' }
 
 export default function TrainingApp() {
   const [manager, setManager] = useState<TrainingSequenceManager | null>(getManager())
   const [tab, setTab] = useState<Tab>('SIMULATION')
+  const [mapOpen, setMapOpen] = useState(false)
   const [navHidden, setNavHidden] = useState(() => localStorage.getItem('training.navHidden') === '1')
   const toggleNav = () => setNavHidden((h) => { localStorage.setItem('training.navHidden', h ? '0' : '1'); return !h })
   const [panelHidden, setPanelHidden] = useState(() => localStorage.getItem('training.panelHidden') === '1')
@@ -457,9 +423,14 @@ export default function TrainingApp() {
   const follow = useTraining((s) => s.cameraFollow)
   const showDiagram = useTraining((s) => s.showDiagram)
   const active = useTraining((s) => s.activeComponentId)
+  const fpp = useTraining((s) => s.fpp)
+  // mobile VR: the phone owns the camera direction — laptop view controls wait until it lets go
+  const vrCamera = useTraining((s) => s.vrCamera)
+  // the first-person camera belongs to the 3D view: leaving the SIMULATION tab exits it
+  useEffect(() => { if (tab !== 'SIMULATION') commands.setFpp(false) }, [tab])
   useEffect(() => {
-    const off = onManagerReady(() => setManager(getManager()))
-    initTraining().then((m) => setManager(m)).catch(() => undefined)
+    const off = onManagerReady(() => { setManager(getManager()); getScenario() })
+    initTraining().then((m) => { setManager(m); getScenario() }).catch(() => undefined)
     return () => { off() }
   }, [])
   const comp = active ? manager?.comps.get(active) : null
@@ -477,27 +448,36 @@ export default function TrainingApp() {
       {!navHidden && !full && <Sidebar onHide={toggleNav} />}
       <div className="main">
         {!full && <TopBar manager={manager} navHidden={navHidden} onToggleNav={toggleNav} />}
+        {tab !== 'SCENARIO' && <EmergencyBanner onOpen={() => setTab('SCENARIO')} />}
         <div className="card">
           <div className="card-head">
             <div className="tabs">
-              {(['SIMULATION', 'PARAMETERS', 'DISMANTLE'] as Tab[]).map((t) => <button key={t} className={tab === t ? 'is-active' : ''} onClick={() => setTab(t)}>{t}</button>)}
+              {(['SIMULATION', 'PARAMETERS', 'SCENARIO'] as Tab[]).map((t) => <button key={t} data-perf-switch={`tab:${t}`} className={tab === t ? 'is-active' : ''} onClick={() => setTab(t)}>{TAB_LABEL[t]}</button>)}
             </div>
             <div className="card-tools">
-              {tab === 'SIMULATION' && <ViewAngle />}
-              <label className={`toggle ${trouble ? 'is-disabled' : ''}`} title="Start with an isolation valve left partly open — the engineer must find and close it">
+              {tab === 'SIMULATION' && !fpp && !vrCamera && <ViewAngle />}
+              {tab === 'SIMULATION' && (
+                <button className={`ib ib-text ${fpp ? 'is-on' : ''}`} data-perf-switch="view:FPP" disabled={!manager || vrCamera}
+                  title={fpp ? 'Exit first-person camera (Esc)' : 'First-person camera: free-fly inspection from the engineer\'s eye (the engineer stays still)'}
+                  aria-pressed={fpp} onClick={() => commands.setFpp(!fpp)}>FPP</button>
+              )}
+              {tab === 'SIMULATION' && <button className="ib ib-text" disabled={!manager || vrCamera} title="Plant map: select a component and teleport the engineer"
+                onClick={() => setMapOpen(true)}>MAP</button>}
+              {tab === 'SIMULATION' && <VRButton disabled={!manager} />}
+              <label className={`toggle ${trouble || fpp ? 'is-disabled' : ''}`} title="Start with an isolation valve left partly open — the engineer must find and close it">
                 <span>TROUBLESHOOTE</span>
-                <input type="checkbox" checked={troubleshoot} disabled={trouble} onChange={(e) => commands.setTroubleshoot(e.target.checked)} />
+                <input type="checkbox" checked={troubleshoot} disabled={trouble || fpp} onChange={(e) => commands.setTroubleshoot(e.target.checked)} />
                 <i />
               </label>
-              <button className={`ib ib-dark ${follow ? 'is-on' : ''}`} title="Follow engineer / focus current component" onClick={() => commands.setCameraFollow(!follow)}><Icon d={I.target} /></button>
-              <button className="ib" title="Overview" onClick={() => trainingStore.setState((s) => ({ viewRequest: s.viewRequest + 1 }))}><Icon d={I.expand} /></button>
+              <button className={`ib ib-dark ${follow ? 'is-on' : ''}`} disabled={fpp || vrCamera} title="Follow engineer / focus current component" onClick={() => commands.setCameraFollow(!follow)}><Icon d={I.target} /></button>
+              <button className="ib" disabled={fpp || vrCamera} title="Overview" onClick={() => trainingStore.setState((s) => ({ viewRequest: s.viewRequest + 1 }))}><Icon d={I.expand} /></button>
               <button className={`ib ${showDiagram ? 'is-on' : ''}`} title="Show source drawing (Diagram_json trace image) on deck" onClick={commands.toggleDiagram}><Icon d={I.layers} /></button>
               <button className={`ib ${full ? 'is-on' : ''}`} title={full ? 'Exit full screen (Esc)' : 'Full screen 3D view'} onClick={toggleFull}><Icon d={full ? I.shrink : I.fullscreen} /></button>
             </div>
           </div>
           <div className="card-body">
             <div className={`viewport ${tab === 'SIMULATION' ? '' : 'is-hidden'} ${panelHidden ? 'panel-hidden' : ''}`}>
-              {manager ? <PlantScene manager={manager} /> : <div className="loading">{loadMessage}</div>}
+              {manager ? <PlantScene manager={manager} visible={tab === 'SIMULATION'} /> : <div className="loading">{loadMessage}</div>}
               <div id="scene-label" className="scene-tag scene-floating" style={{ display: 'none' }} />
               {manager && tab === 'SIMULATION' && (
                 <>
@@ -515,18 +495,20 @@ export default function TrainingApp() {
                     </div>
                     <Selection />
                     <Controls />
+                    <ScenarioNote onOpen={() => setTab('SCENARIO')} />
                     <div className="tp-tabs">
                       {(['status', 'timeline', 'log'] as const).map((p) => <button key={p} className={panel === p ? 'is-active' : ''} onClick={() => setPanel(p)}>{p === 'status' ? 'Status' : p === 'timeline' ? 'Procedure timeline' : 'Event log'}</button>)}
                     </div>
                     <div className="tp-body">{panel === 'status' ? <StatusPanel /> : panel === 'timeline' ? <Timeline /> : <LogView />}</div>
                   </aside>
                   )}
-                  <ConfirmDialog />
+                  {!fpp && <ConfirmDialog />}
+                  {mapOpen && <MiniMap manager={manager} fullOnly onClose={() => setMapOpen(false)} />}
                 </>
               )}
             </div>
-            {tab === 'PARAMETERS' && <Parameters />}
-            {tab === 'DISMANTLE' && <div className="placeholder-tab">Dismantling is not part of the bunkering procedure training module. No dismantling sequence is supplied in the documentation.</div>}
+            {tab === 'PARAMETERS' && <ParametersPage />}
+            {tab === 'SCENARIO' && <ScenarioPage />}
           </div>
         </div>
         {!full && <footer className="foot">
